@@ -21,6 +21,7 @@ Make music by placing glowing crystals around instrument "hearts". Each heart se
 
 - It is a single HTML file with no server and no outside requests. It works offline and autosaves in your browser. To move a song to another device, use **File → Share link** or save it as a file.
 - Best in Chrome or Edge, on a computer or an Android tablet. Safari and Firefox should work but have not been tested. Safari has no Web MIDI, so the MIDI features are unavailable there.
+- Graphics adapt to the device. Phones and tablets start on a lighter setting, and **Auto** moves it up or down to keep the picture smooth. To choose yourself, open **File → Performance** (Eco, Light, Balanced, High, Ultra), or add `?tier=eco` to the address.
 - Phones work, but a tablet or a computer is more comfortable.
 
 ## Türkçe
@@ -28,3 +29,5 @@ Make music by placing glowing crystals around instrument "hearts". Each heart se
 Parlayan "kalplerin" etrafına kristaller yerleştirerek müzik yapın. Her kalp her döngüde bir halka gönderir; halkanın değdiği her kristal çalar. Kalbe uzaklık zamanı, kalbin etrafındaki yükseklik perdeyi, sağ ve sol da stereo konumunu belirler. Arkadaki kum, duyduğunuz notaların desenlerini çizer.
 
 Sahneler ve şarkı modu, WAV, ayrı enstrüman kanalları (stem), MIDI ve video dışa aktarımı, tablet için çok parmaklı performans modu ve makam dizileri (53 koma) vardır. Tek bir HTML dosyasıdır, internetsiz çalışır.
+
+Görüntü ayarı cihaza uyar: telefon ve tablet daha hafif bir ayarla açılır, **Auto** görüntü akıcı kalacak şekilde ayarı yükseltir ya da düşürür. Elle seçmek için **File → Performance** menüsünü kullanın (Eco, Light, Balanced, High, Ultra) ya da adresin sonuna `?tier=eco` ekleyin.

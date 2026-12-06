@@ -267,7 +267,13 @@ body.cine .hint,body.noui .hint{opacity:0}
 .kt div{display:flex;justify-content:space-between;gap:14px;color:#cfd5e6;font-size:12.5px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05)}
 .kt div span:last-child{color:var(--dim);text-align:right}
 .err{position:fixed;inset:0;z-index:50;display:grid;place-items:center;text-align:center;padding:30px;color:#fff;background:#05060c;font-size:15px;line-height:1.6}
-body.lite #top,body.lite #dock,body.lite #insp,body.lite #drawer,body.lite #pop,body.lite .toast,body.lite .hint{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(12,14,23,.93)}
+body.lite #top,body.lite #dock,body.lite #insp,body.lite .panel,body.lite #drawer,body.lite #pop,body.lite .toast,body.lite .hint{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(12,14,23,.93)}
+/* lite: no live blur anywhere (phones, tablets, weak GPUs); darker fills keep text readable over the moving sand */
+body.lite #perform{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(12,14,23,.88)}
+body.lite #picker .pb{backdrop-filter:none;-webkit-backdrop-filter:none}
+body.lite .sp-rule span,body.lite .sp-demos button{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(10,12,20,.72)}
+body.lite .cta{backdrop-filter:none;-webkit-backdrop-filter:none;background:linear-gradient(135deg,rgba(126,232,255,.26),rgba(199,155,255,.28)),rgba(10,12,20,.7)}
+body.lite .modal{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(2,3,8,.8)}
 @media (max-width:1100px){.brand span{display:none}.chip .kv{max-width:120px}}
 @media (max-width:860px){.help-grid{grid-template-columns:1fr}.kt{grid-template-columns:1fr}}
 
@@ -280,11 +286,12 @@ body.lite #top,body.lite #dock,body.lite #insp,body.lite #drawer,body.lite #pop,
 .ablk .actl button:hover{color:#fff;background:rgba(255,255,255,.1)}
 .ablk.on{border-color:#7ee8ff;background:rgba(126,232,255,.14);box-shadow:0 0 14px rgba(126,232,255,.2)}
 .ablk .aprog{position:absolute;left:0;bottom:0;height:2px;background:linear-gradient(90deg,#7ee8ff,#c79bff)}
-.sel{flex:1;min-width:0;height:28px;border-radius:8px;border:1px solid var(--line);background:rgba(10,12,22,.8);color:var(--text);font:500 11.5px var(--font);padding:0 6px}
+select.sel{flex:1;min-width:0;height:28px;border-radius:8px;border:1px solid var(--line);background:rgba(10,12,22,.8);color:var(--text);font:500 11.5px var(--font);padding:0 6px}
 .sec .note{margin:6px 0 0;font:500 11px/1.45 var(--font);color:var(--faint)}
 
 #perform{position:absolute;left:12px;right:12px;bottom:12px;z-index:6;display:grid;grid-template-columns:minmax(200px,1.05fr) minmax(260px,1.6fr) minmax(220px,1.15fr);gap:10px;padding:10px;border-radius:18px;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);box-shadow:0 14px 50px rgba(0,0,0,.45);pointer-events:auto;user-select:none;-webkit-user-select:none;touch-action:none}
 body.perform #dock,body.perform #hint{display:none}
+body.perform #toasts{z-index:7;bottom:auto;top:92px}
 .pf-scenes{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
 .pf-pad{min-height:62px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--faint);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;touch-action:none}
 .pf-pad b{font:700 20px var(--mono)}.pf-pad small{font:500 9.5px var(--font);opacity:.75}
@@ -870,6 +877,8 @@ CY.G = (() => {
   const inst = new Float32Array(MAXI * 16);
   let ni = 0;
   const QUAL = { low: 256, medium: 384, high: 512, ultra: 724, insane: 1024 };
+  // detail knobs the performance ladder moves (phones start low, strong GPUs high)
+  let dprCap = 2, bloomMax = 7, waveIdle = true, waveCleared = false;
   let quality = 'high', PS = 512;
   let pTex = [[null, null], [null, null]], pFbo = [null, null], pCur = 0;
   let wTex = [null, null], wFbo = [null, null], wCur = 0, WW = 384, WH = 216;
@@ -1635,7 +1644,7 @@ void main(){
   }
 
   function resize(force) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
     const bw = Math.max(1, Math.round(w * dpr * renderScale)), bh = Math.max(1, Math.round(h * dpr * renderScale));
     if (!force && bw === BW && bh === BH && w === W && h === H) return false;
@@ -1650,7 +1659,7 @@ void main(){
     projFbo = framebuffer([projTex]);
     bloom = [];
     let bw2 = Math.max(1, BW >> 1), bh2 = Math.max(1, BH >> 1);
-    for (let i = 0; i < 7 && bw2 >= 6 && bh2 >= 6; i++) {
+    for (let i = 0; i < bloomMax && bw2 >= 6 && bh2 >= 6; i++) {
       const t = texture(bw2, bh2, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
       bloom.push({ t, f: framebuffer([t]), w: bw2, h: bh2 });
       bw2 >>= 1; bh2 >>= 1;
@@ -1684,6 +1693,14 @@ void main(){
     if (ok) initParticles();
   }
   function setRenderScale(s) { renderScale = U.clamp(s, 0.5, 1); if (ok) resize(true); }
+  /** detail: { dprCap, bloom (levels), waveIdle } */
+  function setDetail(d) {
+    const nd = d.dprCap != null ? U.clamp(d.dprCap, 0.75, 3) : dprCap, nb = d.bloom != null ? U.clamp(d.bloom | 0, 2, 7) : bloomMax;
+    const re = nd !== dprCap || nb !== bloomMax;
+    dprCap = nd; bloomMax = nb;
+    if (d.waveIdle != null) waveIdle = !!d.waveIdle;
+    if (re && ok) resize(true);
+  }
 
   // ------------------------------------------------------------------ shapes API
   function begin() { ni = 0; }
@@ -1786,7 +1803,13 @@ void main(){
     gl.disable(gl.BLEND);
     gl.bindVertexArray(vaoEmpty);
 
-    // 0. 2D GPU wave equation tank (runs in wave mode or 3D cinema topography, and lightly always for splashes)
+    // 0. 2D GPU wave equation tank (wave physics, 3D topography, kaleidoscope; idle splashes only on richer tiers)
+    const needWave = waveIdle || F.physics === 1 || !!F.cinema;
+    if (!needWave && !waveCleared) {
+      for (const f of wFbo) { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.viewport(0, 0, WW, WH); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+      waveCleared = true;
+    }
+    if (needWave) waveCleared = false;
     const wSrc = wTex[wCur], wDst = 1 - wCur;
     gl.bindFramebuffer(gl.FRAMEBUFFER, wFbo[wDst]);
     gl.viewport(0, 0, WW, WH);
@@ -1801,8 +1824,7 @@ void main(){
     gl.uniform4fv(u.uRings, F.rings || zero32.subarray(0, 96)); gl.uniform1i(u.uNR, F.nRings || 0);
     gl.uniform4fv(u.uBursts, F.bursts || zero32); gl.uniform1i(u.uNB, F.nBursts || 0);
     gl.uniform4f(u.uWarp, warp[0], warp[1], warp[2], warp[3]);
-    full();
-    wCur = wDst;
+    if (needWave) { full(); wCur = wDst; }
 
     // 1. GPU matter physics update (up to 1.04M grains)
     const src = pTex[pCur], dst = 1 - pCur;
@@ -1843,7 +1865,7 @@ void main(){
     gl.uniform3f(u.uBg0, pal.bg0[0], pal.bg0[1], pal.bg0[2]);
     gl.uniform3f(u.uBg1, pal.bg1[0], pal.bg1[1], pal.bg1[2]);
     gl.uniform3f(u.uCaustic, pal.caustic[0], pal.caustic[1], pal.caustic[2]);
-    gl.uniform1f(u.uWaveVis, phys === 1 ? 1.0 : 0.24);
+    gl.uniform1f(u.uWaveVis, !needWave ? 0.0 : phys === 1 ? 1.0 : 0.24);
     gl.uniform4f(u.uBands, bands[0], bands[1], bands[2], bands[3]);
     full();
     gl.enable(gl.BLEND);
@@ -1946,7 +1968,8 @@ void main(){
   function profile(on) { profiling = !!on; if (on) gpuMs = []; return gpuMs.slice(); }
 
   return {
-    init, frame, begin, push, S, setQuality, setRenderScale, resize, info, profile,
+    init, frame, begin, push, S, setQuality, setRenderScale, setDetail, resize, info, profile,
+    get detail() { return { dprCap, bloom: bloomMax, waveIdle }; },
     get W() { return W; }, get H() { return H; }, get DPR() { return DPR; }, get BW() { return BW; }, get BH() { return BH; },
     get quality() { return quality; }, get count() { return PS * PS; }, get canvas() { return canvas; }, get ok() { return ok; },
     get shapeCount() { return ni; },
@@ -4099,7 +4122,7 @@ CY.App = (() => {
       const col = a && b ? [(a.col[0] + b.col[0]) * 0.65, (a.col[1] + b.col[1]) * 0.65, (a.col[2] + b.col[2]) * 0.65] : [1, 1, 1];
       R.bursts.push({ x, y, t0: R.time, str: 0.85, col });
       R.shocks.push({ x, y, t0: R.time, col, s: 0.8, big: false });
-      for (let i = 0; i < 14 && R.sparks.length < 1600; i++) {
+      for (let i = 0; i < 14 && R.sparks.length < (R.sparkMax || 1600); i++) {
         const an = Math.random() * U.TAU, sp = 60 + Math.random() * 220;
         R.sparks.push({ x, y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, life: 0.4 + Math.random() * 0.5, age: 0, col });
       }
@@ -4118,7 +4141,7 @@ CY.App = (() => {
     const drum = D.isDrum(h.inst), low = drum && ev.piece <= 1;
     const dir = Math.atan2(y - g.cy, x - g.cx);
     const cnt = Math.round((drum ? 6 : 8) + ev.v * 10);
-    for (let i = 0; i < cnt && R.sparks.length < 1600; i++) {
+    for (let i = 0; i < cnt && R.sparks.length < (R.sparkMax || 1600); i++) {
       const a = dir + (Math.random() - 0.5) * (drum ? 2.6 : 1.5), sp = 70 + Math.random() * 300 * ev.v;
       R.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35 + Math.random() * 0.55, age: 0, col });
     }
@@ -5000,7 +5023,11 @@ CY.App = (() => {
   function startSession(autoplay = true) {
     if (!R.started) {
       R.started = true; UI().splash(false);
-      if (R.integrated && !R.noPersist) setTimeout(() => UI().toast('Running on integrated graphics. For full speed open CYMATICA with CYMATICA.bat (it starts Chrome on the high-performance GPU), or set Chrome to “High performance” in Windows graphics settings.', { ms: 11000 }), 2500);
+      // only Windows laptops can switch to a stronger GPU; phones, tablets and Macs never see this tip
+      if (R.integrated && R.device === 'desktop' && /Windows/.test(navigator.userAgent) && !R.noPersist) {
+        const how = location.protocol === 'file:' ? 'open CYMATICA with CYMATICA.bat (it starts Chrome on the high-performance GPU), or set' : 'set';
+        setTimeout(() => UI().toast(`Running on integrated graphics. For full speed ${how} your browser to “High performance” in Windows graphics settings.`, { ms: 11000 }), 2500);
+      }
     }
     ensureAudio();
     if (autoplay) { if (T.playing) { T.playing = false; } play(); }
@@ -5354,24 +5381,77 @@ CY.App = (() => {
     const med = a[a.length >> 1], p99 = a[Math.min(a.length - 1, Math.floor(a.length * 0.99))];
     return { fps: +(1 / med).toFixed(1), low1: +(1 / p99).toFixed(1), frames: a.length, quality: G.quality, particles: G.count, shapes: G.shapeCount, w: G.BW, h: G.BH, notes: notes.length, hearts: hearts.length, latency: eng ? +(eng.latency() * 1000).toFixed(1) : null, base: ctx ? +((ctx.baseLatency || 0) * 1000).toFixed(1) : null };
   }
-  let qCheck = 0, qLocked = !!qs.get('q'), probe = 0;
-  function autoQuality() {
-    if (qLocked || !R.started) return;
-    qCheck++;
-    // a strong GPU gets ultra sand: profile GPU time once, a few seconds in
-    if (probe === 0 && qCheck === 180) { G.profile(true); probe = 1; }
-    else if (probe === 1 && qCheck === 300) {
-      const g = G.profile(false).sort((x, y) => x - y), a = frameDts.slice(-100).sort((x, y) => x - y);
-      probe = 2;
-      if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && G.quality === 'high') { G.setQuality('ultra'); return; }
-    }
-    if (qCheck % 120 !== 0 || frameDts.length < 120) return;
-    const a = frameDts.slice(-120).sort((x, y) => x - y), med = a[60];
-    const order = ['low', 'medium', 'high', 'ultra', 'insane'];
-    const i = order.indexOf(G.quality);
-    if (med > 1 / 50 && i > 0) { G.setQuality(order[i - 1]); frameDts.length = 0; document.body.classList.add('lite'); }
-    else if (med > 1 / 36 && G.quality === 'low') { G.setRenderScale(0.75); qLocked = true; }
+  // ------------------------------------------------------------------ performance ladder (one file for every device)
+  // Each tier moves sand density, render resolution, bloom depth and the idle wave tank together.
+  const TIERS = [
+    { id: 'eco', name: 'Eco', q: 'low', dpr: 1.0, bloom: 3, wave: false, sparks: 500 },
+    { id: 'light', name: 'Light', q: 'low', dpr: 1.25, bloom: 4, wave: false, sparks: 800 },
+    { id: 'balanced', name: 'Balanced', q: 'medium', dpr: 1.5, bloom: 5, wave: false, sparks: 1200 },
+    { id: 'high', name: 'High', q: 'high', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
+    { id: 'ultra', name: 'Ultra', q: 'ultra', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
+  ];
+  const AQ = { tier: 3, auto: true, start: 3, max: 3, last: 0, good: 0, failed: new Map(), probe: 0, n: 0, fps: 0, win: [], winT: 0 };
+  /** what kind of device this is: phone / tablet / desktop (+ low-end hints) */
+  function deviceProfile() {
+    const ua = navigator.userAgent || '';
+    const iPad = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+    const mobileUA = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPod|iPad|Mobile|Silk|Kindle/i.test(ua) || iPad;
+    const coarse = matchMedia('(pointer: coarse)').matches && !matchMedia('(hover: hover)').matches;
+    const short = Math.min(screen.width || innerWidth, screen.height || innerHeight);
+    const kind = mobileUA || coarse ? (short < 600 ? 'phone' : 'tablet') : 'desktop';
+    // low-end hint: 4 GB or less, or 4 cores or fewer (iOS reports neither reliably, so iPhones/iPads never count as weak)
+    const iOS = /iPhone|iPod|iPad/.test(ua) || iPad;
+    const weak = !iOS && ((navigator.deviceMemory && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4));
+    return { kind, weak: !!weak };
   }
+  function applyTier(i) {
+    const t = TIERS[i];
+    AQ.tier = i;
+    G.setQuality(t.q);
+    G.setDetail({ dprCap: t.dpr, bloom: t.bloom, waveIdle: t.wave });
+    R.sparkMax = t.sparks;
+    document.body.classList.toggle('lite', R.integrated || R.device !== 'desktop' || i <= 2);
+    AQ.last = R.time; AQ.good = 0; AQ.win.length = 0; AQ.winT = 0;
+  }
+  /** user choice: 'auto' or a tier id (or a raw sand density from the old menu) */
+  function setPerformance(id) {
+    if (id === 'auto') { AQ.auto = true; applyTier(AQ.start); }
+    else {
+      const i = TIERS.findIndex((t) => t.id === id);
+      if (i < 0) return;
+      AQ.auto = false; applyTier(i);
+    }
+    UI().refreshDrawers();
+  }
+  function setSand(q) { AQ.auto = false; G.setQuality(q); UI().refreshDrawers(); }
+  // a tier that proved too slow waits 30 s, then 60 s before another try; after 3 failures it stays off for the session
+  function markFailed(i) { const f = AQ.failed.get(i) || { n: 0, t: 0 }; f.n++; f.t = R.time; AQ.failed.set(i, f); }
+  function mayTry(i) { const f = AQ.failed.get(i); return !f || (f.n < 3 && R.time - f.t > 30 * 2 ** (f.n - 1)); }
+  function autoQuality() {
+    if (!AQ.auto || !R.started || document.hidden) { AQ.win.length = 0; AQ.winT = 0; return; }
+    const dt = frameDts[frameDts.length - 1];
+    AQ.n++;
+    // a strong desktop GPU gets ultra sand: profile GPU time once, a few seconds in
+    if (AQ.probe === 0 && AQ.n === 180 && AQ.tier === 3) { G.profile(true); AQ.probe = 1; }
+    else if (AQ.probe === 1 && AQ.n === 300) {
+      const g = G.profile(false).sort((x, y) => x - y), a = frameDts.slice(-100).sort((x, y) => x - y);
+      AQ.probe = 2;
+      if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && AQ.tier === 3) { AQ.max = 4; applyTier(4); return; }
+    }
+    // settle 2 s after any change (shader warm-up, new buffers), then judge one-second windows by their median frame
+    if (R.time - AQ.last < 2) return;
+    AQ.win.push(dt); AQ.winT += dt;
+    if (AQ.winT < 1 || AQ.win.length < 8) return;
+    const a = AQ.win.sort((x, y) => x - y), med = a[a.length >> 1];
+    AQ.win = []; AQ.winT = 0;
+    AQ.fps = 1 / med;
+    const down = med > 1 / 22 ? 2 : med > 1 / 46 ? 1 : 0;      // under 22 fps: two steps; under 46 fps: one step
+    if (down && AQ.tier > 0) { markFailed(AQ.tier); applyTier(Math.max(0, AQ.tier - down)); return; }
+    // three smooth windows in a row (56+ fps): try one tier richer
+    if (med < 1 / 56 && AQ.tier < AQ.max && mayTry(AQ.tier + 1)) { if (++AQ.good >= 3) applyTier(AQ.tier + 1); }
+    else AQ.good = 0;
+  }
+
 
   // ------------------------------------------------------------------ boot
   function fatal(e) {
@@ -5389,8 +5469,15 @@ CY.App = (() => {
     ST.x = ST.tx = 0; ST.w = ST.tw = VW; ST.h = ST.th = VH; R.layoutTick = 0;
     const gi = G.info();
     R.gpu = gi.renderer;
-    R.integrated = /Intel|UHD|Iris|Radeon\(TM\) Graphics|Apple M|Mali|Adreno|PowerVR/i.test(gi.renderer) && !/NVIDIA|GeForce|RTX|Quadro|Radeon RX|Radeon Pro|Arc\(TM\) A/i.test(gi.renderer);
-    if (R.integrated) { document.body.classList.add('lite'); if (!qs.get('q')) G.setQuality('medium'); }
+    R.integrated = /Intel|UHD|Iris|Radeon\(TM\) Graphics|Apple|Mali|Adreno|PowerVR|Xclipse|Immortalis/i.test(gi.renderer) && !/NVIDIA|GeForce|RTX|Quadro|Radeon RX|Radeon Pro|Arc\(TM\) A/i.test(gi.renderer);
+    const dev = deviceProfile();
+    R.device = dev.kind;
+    AQ.start = dev.kind === 'phone' ? (dev.weak ? 0 : 1) : dev.kind === 'tablet' ? 1 : R.integrated ? 2 : 3;
+    AQ.max = dev.kind === 'desktop' ? 3 : 2;        // phones and tablets climb at most to Balanced on their own
+    const forced = TIERS.findIndex((t) => t.id === qs.get('tier'));
+    if (forced >= 0) { AQ.auto = false; applyTier(forced); }
+    else if (qs.get('q')) { AQ.auto = false; applyTier(AQ.start); G.setQuality(qs.get('q')); }
+    else applyTier(AQ.start);
     UI().init();
     CY.Midi.attach(CY.App, onMidi);
     cv.addEventListener('pointerdown', onDown);
@@ -5469,7 +5556,7 @@ CY.App = (() => {
     saveScene, recallScene, clearScene, setSongMode, arrAdd, arrRemove, arrMove, arrBars, hasSong, sceneName,
     setPhysics, setPalette, setCamMode, setInterference, setEvolve, setSpectrum, setFXParam, setXY, setFreeze, toggleMic, setMicCrystallize,
     serialize, load, loadDemo, blank, surprise, cinema, setNoUI, bounce, exportMidi, midiBytes, exportStems, renderAudio, toggleVideo, startVideo, get recording() { return !!video; },
-    SCH, ST, view, songForExport, timeOfTick, gridTime, layout, hitTest,
+    SCH, ST, view, songForExport, timeOfTick, gridTime, layout, hitTest, setPerformance, setSand, TIERS, AQ,
     setTouchPlay(v) { R.touchPlay = !!v; }, setPerform(v) { R.perform = !!v; layout(); },
     saveFile, openFile, shareLink, connectMidi, ensureAudio, stats, chordOffAt, curTick, geo, slots,
     setVolume(v) { S.vol = U.clamp(v, 0, 1); if (eng) eng.setVolume(S.vol); commitSoon(); },
@@ -5698,11 +5785,9 @@ CY.UI = (() => {
     pop.append(mi('Connect MIDI keyboard', { icon: 'midi', dsc: 'play the selected heart from a controller', onclick: () => { closePop(); A.connectMidi(); } }));
     pop.append(mi('New blank plate', { icon: 'plus', onclick: () => { closePop(); A.blank(); A.commit(); toast('Blank plate', { label: 'Undo', fn: A.undo }); } }));
     pop.append(mi('Hide interface', { icon: 'eye', kbd: '`', onclick: () => { closePop(); A.setNoUI(true); } }));
-    pop.append(h('h5', null, 'Sand quality'));
-    const pills = h('div', { class: 'pills', style: { padding: '0 10px 8px' } });
-    for (const [q, label] of [['low', 'Low · 65k'], ['medium', 'Medium · 147k'], ['high', 'High · 262k'], ['ultra', 'Ultra · 524k'], ['insane', 'Insane · 1M']]) {
-      pills.append(h('button', { class: 'pill' + (G.quality === q ? ' on' : ''), onclick: () => { G.setQuality(q); rebuildPop(); refreshDrawers(); } }, label));
-    }
+    pop.append(h('h5', null, 'Performance'));
+    const pills = perfPills(() => rebuildPop());
+    pills.style.padding = '0 10px 8px';
     pop.append(pills);
   }
 
@@ -5868,12 +5953,14 @@ CY.UI = (() => {
         toggleRow('Cross-Heart Wave Interference', S.interference, (v) => A.setInterference(v)),
         toggleRow('Auto-Evolve Conductor (4 bars)', S.evolve, (v) => A.setEvolve(v)),
         toggleRow('Radial Audio Spectrum', S.spectrum, (v) => A.setSpectrum(v))));
-      // 5. GPU Sand Density (up to 1.04M grains!)
+      // 5. Performance ladder + raw sand density (1M grains for strong GPUs)
       const qp = h('div', { class: 'pills' });
-      for (const [q, lbl] of [['medium', '147k'], ['high', '262k'], ['ultra', '524k'], ['insane', '1M RTX']]) {
-        qp.append(h('button', { class: 'pill' + (G.quality === q ? ' on' : ''), onclick: () => { G.setQuality(q); renderDrawer(); } }, lbl));
+      for (const [q, lbl] of [['low', '65k'], ['medium', '147k'], ['high', '262k'], ['ultra', '524k'], ['insane', '1M']]) {
+        qp.append(h('button', { class: 'pill' + (!A.AQ.auto && G.quality === q ? ' on' : ''), onclick: () => A.setSand(q) }, lbl));
       }
-      box.append(h('div', { class: 'sec' }, h('h4', null, 'GPU Grain Density'), qp));
+      box.append(h('div', { class: 'sec' }, h('h4', null, 'Performance'), perfPills(),
+        h('p', { class: 'note', id: 'perfNote' }, perfText()),
+        h('h4', { style: { marginTop: '10px' } }, 'Sand density'), qp));
     } else {
       // FX / LIVE PERFORMANCE CONSOLE
       const pad = h('div', { class: 'xypad' + (A.R.warp[3] > 0.1 ? ' act' : '') },
@@ -5939,6 +6026,20 @@ CY.UI = (() => {
     }
     box.scrollTop = st;
   }
+  // performance choice shared by the File menu and the Cosmos drawer
+  function perfText() {
+    const A = App(), AQ = A.AQ, t = A.TIERS[AQ.tier], st = A.stats();
+    const fps = Math.round(AQ.fps || st.fps || 0);
+    return `${AQ.auto ? 'Auto chose' : 'Fixed at'} ${t.name}${fps ? ` · ${fps} fps` : ''} · ${G.BW}×${G.BH} px · ${(G.count / 1000).toFixed(0)}k grains` + (AQ.auto ? '. Auto picks the richest look this device keeps smooth.' : '');
+  }
+  function perfPills(after) {
+    const A = App(), AQ = A.AQ, box = h('div', { class: 'pills' });
+    const pick = (id) => { A.setPerformance(id); if (after) after(); };
+    box.append(h('button', { class: 'pill' + (AQ.auto ? ' on' : ''), onclick: () => pick('auto') }, 'Auto'));
+    A.TIERS.forEach((t, i) => box.append(h('button', { class: 'pill' + (!AQ.auto && AQ.tier === i ? ' on' : ''), onclick: () => pick(t.id) }, t.name)));
+    return box;
+  }
+  setInterval(() => { const el = document.getElementById('perfNote'); if (el) el.textContent = perfText(); }, 1000);
   function sceneGrid() {
     const A = App(), scg = h('div', { class: 'scenes' });
     for (let i = 0; i < 8; i++) {
