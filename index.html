@@ -5304,8 +5304,16 @@ CY.App = (() => {
     if (VW - l - r < VW * 0.45) { const k = (VW * 0.55) / Math.max(1, l + r); l *= k; r *= k; }
     ST.tx = l; ST.tw = VW - l - r; ST.th = VH - b;
   }
+  // frame cap: a 250 Hz laptop or a 120 Hz phone would otherwise draw 2-4x more frames than the eye needs here,
+  // heating the machine for nothing. Skipped display refreshes cost nothing; the cadence keeps the average rate.
+  let nextT = 0;
+  const fpsCap = () => (R.device !== 'desktop' || AQ.tier <= 1 ? 60 : 120);
   function frame(now) {
     requestAnimationFrame(frame);
+    const iv = 1000 / fpsCap();
+    if (now < nextT - Math.max(2, iv * 0.3)) return;   // a display at or below the cap never skips, even with jittery timing
+    nextT = nextT + iv < now ? now + iv : nextT + iv;
+    R.renders = (R.renders || 0) + 1;
     const cpu0 = performance.now();
     const dt = Math.min(0.1, Math.max(0.0005, (now - lastT) / 1000));
     lastT = now;
@@ -5395,7 +5403,7 @@ CY.App = (() => {
     { id: 'high', name: 'High', q: 'high', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
     { id: 'ultra', name: 'Ultra', q: 'ultra', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
   ];
-  const AQ = { tier: 3, auto: true, start: 3, max: 3, last: 0, good: 0, failed: new Map(), probe: 0, n: 0, fps: 0, win: [], winT: 0, chosen: false, ecoDefault: false };
+  const AQ = { tier: 3, auto: true, start: 3, max: 3, last: 0, good: 0, failed: new Map(), probe: 0, n: 0, fps: 0, win: [], winT: 0, chosen: false, ecoDefault: false, probes: 0, probeAt: 0 };
   /** what kind of device this is: phone / tablet / desktop (+ low-end hints) */
   function deviceProfile() {
     const ua = navigator.userAgent || '';
@@ -5439,12 +5447,14 @@ CY.App = (() => {
     if (!AQ.auto || !R.started || document.hidden) { AQ.win.length = 0; AQ.winT = 0; return; }
     const dt = frameDts[frameDts.length - 1];
     AQ.n++;
-    // a strong desktop GPU gets ultra sand: profile GPU time once, on High, after the 2 s settle (no warm-up frames)
-    if (AQ.probe === 0 && AQ.tier === 3 && R.time - AQ.last >= 2) { G.profile(true); AQ.probe = 1; AQ.probeN = AQ.n; }
-    else if (AQ.probe === 1 && AQ.n - AQ.probeN >= 120) {
+    // a strong desktop GPU gets ultra sand: measure GPU time on High once the session and the level have both
+    // settled (no warm-up frames); a failed check is repeated twice, 20 s apart
+    if (AQ.probe === 0 && AQ.tier === 3 && AQ.n >= 180 && R.time - AQ.last >= 2 && R.time >= AQ.probeAt && AQ.probes < 3) {
+      G.profile(true); AQ.probe = 1; AQ.probeN = AQ.n; AQ.probes++;
+    } else if (AQ.probe === 1 && AQ.n - AQ.probeN >= 120) {
       const g = G.profile(false).sort((x, y) => x - y), a = frameDts.slice(-100).sort((x, y) => x - y);
-      AQ.probe = 2;
-      if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && AQ.tier === 3) { AQ.max = 4; applyTier(4); return; }
+      AQ.probe = 0; AQ.probeAt = R.time + 20;
+      if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && AQ.tier === 3) { AQ.probe = 2; AQ.max = 4; applyTier(4); return; }
     }
     // settle 2 s after any change (shader warm-up, new buffers), then judge one-second windows by their median frame
     if (R.time - AQ.last < 2) return;
