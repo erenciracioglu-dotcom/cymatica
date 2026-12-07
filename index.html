@@ -5454,7 +5454,9 @@ CY.App = (() => {
     } else if (AQ.probe === 1 && AQ.n - AQ.probeN >= 120) {
       const g = G.profile(false).sort((x, y) => x - y), a = frameDts.slice(-100).sort((x, y) => x - y);
       AQ.probe = 0; AQ.probeAt = R.time + 20;
-      if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && AQ.tier === 3) { AQ.probe = 2; AQ.max = 4; applyTier(4); return; }
+      // GPU time grows when a lightly loaded GPU clocks down, so judge how busy it is per frame, not raw milliseconds
+      const gMed = g.length > 30 ? g[g.length >> 1] : 1e9, fMed = a[a.length >> 1] * 1000;
+      if (gMed < Math.max(1.5, 0.4 * fMed) && fMed < 1000 / 55 && AQ.tier === 3) { AQ.probe = 2; AQ.max = 4; applyTier(4); return; }
     }
     // settle 2 s after any change (shader warm-up, new buffers), then judge one-second windows by their median frame
     if (R.time - AQ.last < 2) return;
