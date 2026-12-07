@@ -1782,7 +1782,7 @@ void main(){
     const keep = [];
     for (const q of tqList) {
       if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
-        if (!gl.getParameter(tq.GPU_DISJOINT_EXT)) gpuMs.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+        if (!gl.getParameter(tq.GPU_DISJOINT_EXT) && gpuMs.length < 2000) gpuMs.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
         gl.deleteQuery(q);
       } else keep.push(q);
     }
@@ -5411,6 +5411,7 @@ CY.App = (() => {
   }
   function applyTier(i) {
     const t = TIERS[i];
+    if (AQ.probe === 1) { G.profile(false); AQ.probe = 0; }   // a level change interrupts the GPU check; it reruns once High has settled
     AQ.tier = i;
     G.setQuality(t.q);
     G.setDetail({ dprCap: t.dpr, bloom: t.bloom, waveIdle: t.wave });
@@ -5438,9 +5439,9 @@ CY.App = (() => {
     if (!AQ.auto || !R.started || document.hidden) { AQ.win.length = 0; AQ.winT = 0; return; }
     const dt = frameDts[frameDts.length - 1];
     AQ.n++;
-    // a strong desktop GPU gets ultra sand: profile GPU time once, a few seconds in
-    if (AQ.probe === 0 && AQ.n === 180 && AQ.tier === 3) { G.profile(true); AQ.probe = 1; }
-    else if (AQ.probe === 1 && AQ.n === 300) {
+    // a strong desktop GPU gets ultra sand: profile GPU time once, on High, after the 2 s settle (no warm-up frames)
+    if (AQ.probe === 0 && AQ.tier === 3 && R.time - AQ.last >= 2) { G.profile(true); AQ.probe = 1; AQ.probeN = AQ.n; }
+    else if (AQ.probe === 1 && AQ.n - AQ.probeN >= 120) {
       const g = G.profile(false).sort((x, y) => x - y), a = frameDts.slice(-100).sort((x, y) => x - y);
       AQ.probe = 2;
       if (g.length > 30 && g[g.length >> 1] < 1.5 && a[a.length >> 1] < 1 / 55 && AQ.tier === 3) { AQ.max = 4; applyTier(4); return; }
