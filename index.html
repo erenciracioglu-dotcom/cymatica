@@ -2127,32 +2127,9 @@ CY.A = (() => {
       this.conv = c.createConvolver(); this.conv.normalize = true; this.conv.buffer = irb;
       this.revRet = c.createGain(); this.revRet.gain.value = 0.85;
       this.revBus.connect(revHP); revHP.connect(this.conv); this.conv.connect(this.revRet); this.revRet.connect(this.master);
-      // shimmer (+1 octave crystalline reverb bus — live & offline parity!)
-      const sir = shimmerIrData(this.sr);
-      const sirb = c.createBuffer(2, sir.L.length, this.sr);
-      sirb.copyToChannel(sir.L, 0); sirb.copyToChannel(sir.R, 1);
-      const sHP = c.createBiquadFilter(); sHP.type = 'highpass'; sHP.frequency.value = 300;
-      // +12 semitones: two delay taps swept from W to 0 by phase-locked ramps (pitch x2), sin^2 crossfaded
-      const W = 0.05, shIn = c.createGain(), shMix = c.createGain();
-      for (const half of [false, true]) {
-        const dl = c.createDelay(0.2); dl.delayTime.value = W / 2;
-        const saw = c.createOscillator(); saw.setPeriodicWave(sawWave(c, half)); saw.frequency.value = 1 / W;
-        const depth = c.createGain(); depth.gain.value = -W / 2;
-        saw.connect(depth); depth.connect(dl.delayTime);
-        const win = c.createOscillator(); win.setPeriodicWave(winWave(c, half)); win.frequency.value = 1 / W;
-        const vca = c.createGain(); vca.gain.value = 0.5; win.connect(vca.gain);
-        shIn.connect(dl); dl.connect(vca); vca.connect(shMix);
-        saw.start(0); win.start(0);
-      }
-      // a little feedback cascades the octaves (+12, +24, ...) like the classic shimmer
-      const shFb = c.createGain(); shFb.gain.value = 0.34;
-      const shFbLp = c.createBiquadFilter(); shFbLp.type = 'lowpass'; shFbLp.frequency.value = 5200;
-      shMix.connect(shFbLp); shFbLp.connect(shFb); shFb.connect(shIn);
-      const sLP = c.createBiquadFilter(); sLP.type = 'lowpass'; sLP.frequency.value = 9000; sLP.Q.value = 0.5;
-      this.shimConv = c.createConvolver(); this.shimConv.normalize = true; this.shimConv.buffer = sirb;
-      this.shimRet = c.createGain(); this.shimRet.gain.value = 0.0;
-      this.revBus.connect(sHP); sHP.connect(shIn); shMix.connect(sLP); sLP.connect(this.shimConv);
-      this.shimConv.connect(this.shimRet); this.shimRet.connect(this.master);
+      // shimmer (+1 octave crystalline reverb) is built only while it is used: idle, its oscillators, delays and
+      // 4 s convolver cost a third of the audio thread for nothing (see shimmerChain / setFX)
+      this.shim = null;
 
       // ping-pong delay + tape wow/flutter
       this.dlyBus = c.createGain();
@@ -2189,7 +2166,8 @@ CY.A = (() => {
       const g0 = driveGains(0); this.drvPre.gain.value = g0.pre; this.drvPost = c.createGain(); this.drvPost.gain.value = g0.post;
       this.drvOut = c.createGain();
       this.fxDrive.connect(this.drvDry); this.drvDry.connect(this.drvOut);
-      this.fxDrive.connect(this.drvPre); this.drvPre.connect(this.drvSat); this.drvSat.connect(this.drvPost); this.drvPost.connect(this.drvWet); this.drvWet.connect(this.drvOut);
+      this.fxDrive.connect(this.drvPre); this.drvPre.connect(this.drvSat); this.drvSat.connect(this.drvPost); this.drvPost.connect(this.drvWet);
+      this.drvOn = false;   // drvWet joins drvOut only while drive is used: at 0 % the oversampled saturator is not even pulled
       // Mid/Side stereo width matrix
       const sp = c.createChannelSplitter(2), mgW = c.createChannelMerger(2);
       const wLL = c.createGain(), wRR = c.createGain(), wLR = c.createGain(), wRL = c.createGain();
@@ -2226,9 +2204,53 @@ CY.A = (() => {
       this.noise = c.createBuffer(1, nd.length, this.sr);
       this.noise.copyToChannel(nd, 0);
       this.ksb = new Map();
+      // voice sets are baked when a note first asks for them (only what the song plays), one at a time in the background
+      if (!this.offline) this.spareShimmer(2500);
       this.strips = new Map();
       this.waves = {};
       this.setTempo(opts.bpm || 96);
+    }
+    /** the shimmer's convolver: setting its 4.2 s impulse takes tens of ms, so one is kept ready, made in a quiet moment */
+    shimmerConv() {
+      const c = this.ctx, sir = shimmerIrData(this.sr), b = c.createBuffer(2, sir.L.length, this.sr);
+      b.copyToChannel(sir.L, 0); b.copyToChannel(sir.R, 1);
+      const conv = c.createConvolver(); conv.normalize = true; conv.buffer = b;
+      return conv;
+    }
+    spareShimmer(delay) {
+      if (this.offline || this.spareConv || this.spareT) return;
+      const make = () => { this.spareT = 0; if (!this.spareConv && this.ctx.state !== 'closed') this.spareConv = this.shimmerConv(); };
+      this.spareT = setTimeout(() => (typeof requestIdleCallback === 'function' ? requestIdleCallback(make, { timeout: 3000 }) : make()), delay);
+    }
+    /** the shimmer bus: two crossfaded delay taps swept by phase-locked ramps (pitch x2) + feedback + its convolver.
+     *  Built on demand; `gate` opens it at the moment the shimmer comes in, so it never carries stale sound. */
+    shimmerChain() {
+      const c = this.ctx;
+      const gate = c.createGain(); gate.gain.value = 0;
+      const sHP = c.createBiquadFilter(); sHP.type = 'highpass'; sHP.frequency.value = 300;
+      // +12 semitones: two delay taps swept from W to 0 by phase-locked ramps (pitch x2), sin^2 crossfaded
+      const W = 0.05, shIn = c.createGain(), shMix = c.createGain(), oscs = [];
+      for (const half of [false, true]) {
+        const dl = c.createDelay(0.2); dl.delayTime.value = W / 2;
+        const saw = c.createOscillator(); saw.setPeriodicWave(sawWave(c, half)); saw.frequency.value = 1 / W;
+        const depth = c.createGain(); depth.gain.value = -W / 2;
+        saw.connect(depth); depth.connect(dl.delayTime);
+        const win = c.createOscillator(); win.setPeriodicWave(winWave(c, half)); win.frequency.value = 1 / W;
+        const vca = c.createGain(); vca.gain.value = 0.5; win.connect(vca.gain);
+        shIn.connect(dl); dl.connect(vca); vca.connect(shMix);
+        saw.start(0); win.start(0); oscs.push(saw, win);
+      }
+      // a little feedback cascades the octaves (+12, +24, ...) like the classic shimmer
+      const shFb = c.createGain(); shFb.gain.value = 0.34;
+      const shFbLp = c.createBiquadFilter(); shFbLp.type = 'lowpass'; shFbLp.frequency.value = 5200;
+      shMix.connect(shFbLp); shFbLp.connect(shFb); shFb.connect(shIn);
+      const sLP = c.createBiquadFilter(); sLP.type = 'lowpass'; sLP.frequency.value = 9000; sLP.Q.value = 0.5;
+      const conv = this.spareConv || this.shimmerConv();
+      this.spareConv = null; this.spareShimmer(1500);
+      const ret = c.createGain(); ret.gain.value = 0.0;
+      this.revBus.connect(gate); gate.connect(sHP); sHP.connect(shIn); shMix.connect(sLP); sLP.connect(conv);
+      conv.connect(ret); ret.connect(this.master);
+      return { gate, ret, oscs, open: false, off: 0 };
     }
     get now() { return this.ctx.currentTime; }
     latency() { const c = this.ctx; return (c.outputLatency || 0) + (c.baseLatency || 0); }
@@ -2242,7 +2264,24 @@ CY.A = (() => {
       const t = at != null ? Math.max(at, this.ctx.currentTime) : this.ctx.currentTime, tau = 0.045;
       const set = (p, v) => instant ? (p.value = v) : at != null ? p.setTargetAtTime(v, t, 0.012) : p.setTargetAtTime(v, t, tau);
       const shim = U.clamp(fx.shimmer || 0, 0, 1);
-      set(this.shimRet.gain, shim * 0.95);
+      if (shim > 0.001) {
+        if (!this.shim) this.shim = this.shimmerChain();
+        const sc = this.shim;
+        clearTimeout(sc.off); sc.off = 0;
+        if (!sc.open) { sc.gate.gain.cancelScheduledValues(t); sc.gate.gain.setValueAtTime(1, t); sc.open = true; }   // sound enters from now on
+        set(sc.ret.gain, shim * 0.95);
+      } else if (this.shim) {
+        const sc = this.shim;
+        set(sc.ret.gain, 0);
+        if (sc.open) { sc.gate.gain.setValueAtTime(0, t + 0.5); sc.open = false; }  // let the return fade first
+        // live: take the chain out of the graph once it is silent (offline renders keep it; it is gated anyway)
+        if (!this.offline && !sc.off) sc.off = setTimeout(() => {
+          if (this.shim !== sc || sc.open) return;
+          sc.ret.disconnect(); this.revBus.disconnect(sc.gate);
+          for (const o of sc.oscs) { try { o.stop(); } catch (e) { /* already stopped */ } }
+          this.shim = null;
+        }, Math.max(0, (t - this.ctx.currentTime) * 1000) + 1500);
+      }
       // morph filter: 0..0.48 = LP sweep (220Hz..20kHz), 0.52..1 = HP sweep (28Hz..4200Hz)
       const flt = U.clamp(fx.filter == null ? 0.5 : fx.filter, 0, 1);
       const reso = U.clamp(fx.reso || 0, 0, 1);
@@ -2263,7 +2302,16 @@ CY.A = (() => {
       const drv = U.clamp(fx.drive || 0, 0, 1), on = drv > 0.004, dg = driveGains(drv);
       set(this.drvPre.gain, dg.pre); set(this.drvPost.gain, dg.post);
       const xf = (p, v) => instant ? (p.value = v) : p.setTargetAtTime(v, t, 0.01);
+      if (on && !this.drvOn) {             // a fresh saturator (no leftover samples in its oversampling filters)
+        clearTimeout(this.drvOff); this.drvOff = 0;
+        this.drvPre.disconnect(); this.drvSat.disconnect();
+        this.drvSat = this.ctx.createWaveShaper(); this.drvSat.curve = SAT_CURVE; this.drvSat.oversample = '2x';
+        this.drvPre.connect(this.drvSat); this.drvSat.connect(this.drvPost); this.drvWet.connect(this.drvOut); this.drvOn = true;
+      } else if (on) { clearTimeout(this.drvOff); this.drvOff = 0; }
       xf(this.drvDry.gain, on ? 0 : 1); xf(this.drvWet.gain, on ? 1 : 0);
+      if (!on && this.drvOn && !this.offline && !this.drvOff) this.drvOff = setTimeout(() => {   // after the 10 ms crossfade
+        this.drvOff = 0; if (this.drvWet.gain.value < 1e-4) { this.drvWet.disconnect(); this.drvOn = false; }
+      }, Math.max(0, (t - this.ctx.currentTime) * 1000) + 300);
       // stereo width (Mid/Side matrix: w=0 mono, w=1 normal, w=1.7 ultra-wide)
       const w = U.clamp(fx.width == null ? 1 : fx.width, 0, 1.8);
       const a = 0.5 * (1 + w), b = 0.5 * (1 - w);
@@ -2313,13 +2361,14 @@ CY.A = (() => {
     noiseSrc(t, dur) {
       const s = this.ctx.createBufferSource();
       s.buffer = this.noise; s.loop = true;
-      s.start(t, this.rand() * 1.6);
+      s.start(t, (this._nr ? this._nr() : this.rand()) * 1.6);
       s.stop(t + dur);
       return s;
     }
-    ks(f) {
+    ks(f, baked) {
       let best = KS_REFS[0], bd = 1e9;
       for (const r of KS_REFS) { const d = Math.abs(Math.log(f / r)); if (d < bd) { bd = d; best = r; } }
+      if (baked) { const tb = tanBuf(this.sr, best); return tb ? { buf: tb, rate: f / ksData(this.sr, best).f, baked: true, lat: tb.lat } : null; }
       let b = this.ksb.get(best);
       if (!b) {
         const d = ksData(this.sr, best);
@@ -2346,9 +2395,16 @@ CY.A = (() => {
     drum(kit, piece, t, v, pan, stripId) {
       const K = KITS[kit];
       if (!K) return;
-      const pc = K.pieces[U.clamp(piece | 0, 0, K.pieces.length - 1)];
+      const pi = U.clamp(piece | 0, 0, K.pieces.length - 1), pc = K.pieces[pi];
       this._r = U.rng(noteSeed(t, 1000 + (piece | 0), stripId));
-      hit(this, Math.max(t, this.ctx.currentTime), U.clamp(v, 0.05, 1.2) * 0.78 * (pc.g || 1), pan, this.strip(stripId).in, pc.H);
+      const at = Math.max(t, this.ctx.currentTime), g = U.clamp(v, 0.05, 1.2) * 0.78 * (pc.g || 1), dest = this.strip(stripId).in;
+      const nv = pc.H.noise ? 3 : 1, k = nv > 1 ? (this.fixVariant != null ? this.fixVariant % nv : Math.floor(this.rand() * nv)) : 0;   // fixVariant: tests
+      const bufs = hitBufs(this.sr, kit, pi);
+      if (!bufs) { this._nr = hitNoise(k); hit(this, at, g, pan, dest, pc.H); this._nr = null; return; }
+      const c = this.ctx, src = c.createBufferSource(), out = c.createGain();
+      src.buffer = bufs[k];
+      out.gain.value = g; src.connect(out); out.connect(this.pan(pan, dest));
+      src.start(at);
     }
     drone(t, f, f5, dur, v, stripId) {
       const c = this.ctx, dest = this.strip(stripId).in;
@@ -2395,7 +2451,8 @@ CY.A = (() => {
         const o2 = osc(c, 'sine', f * 2.756, t), g2 = c.createGain();
         envAD(g2, t, 0.06 * v, 0.002, tau * 0.32); o2.connect(g2); g2.connect(p);
         const end = t + tau * 6 + 0.05;
-        for (const o of [car, mod, o2]) { o.start(t); o.stop(end); }
+        for (const o of [car, mod]) { o.start(t); o.stop(end); }
+        o2.start(t); o2.stop(Math.min(end, t + 0.002 + tau * 0.32 * 7));   // its own decay is gone (-61 dB) by then
       },
     },
     pluck: {
@@ -2432,7 +2489,7 @@ CY.A = (() => {
     },
     bass: {
       name: 'Bass', play(e, t, f, v, pan, dur, dest, opts) {
-        const c = e.ctx, p = e.pan(pan * 0.25, dest), R = 0.1, hold = Math.max(0.09, dur), end = t + hold + R * 4;
+        const c = e.ctx, p = e.pan(pan * 0.25, dest), R = 0.1, hold = Math.max(0.09, dur), end = t + hold + (R / 3) * 7 + 0.01;   // stop at -61 dB
         const f0 = opts && opts.fromF > 20 ? opts.fromF : f;
         const sub = osc(c, 'sine', f0, t), saw = osc(c, 'sawtooth', f0, t); saw.detune.value = 5;
         if (f0 !== f) {
@@ -2478,7 +2535,7 @@ CY.A = (() => {
     },
     ney: {
       name: 'Ney', play(e, t, f, v, pan, dur, dest, opts) {
-        const c = e.ctx, A = 0.085, R = 0.22, hold = Math.max(0.14, dur), end = t + hold + R * 3 + 0.1;
+        const c = e.ctx, A = 0.085, R = 0.22, hold = Math.max(0.14, dur), end = t + hold + (R / 3) * 7 + 0.01;   // stop at -61 dB
         const o = c.createOscillator(); o.setPeriodicWave(e.wave('ney'));
         const f0 = opts && opts.fromF > 20 ? opts.fromF : f * 0.972;
         const gt = opts && opts.fromF > 20 ? 0.095 : 0.04;
@@ -2511,7 +2568,8 @@ CY.A = (() => {
         for (const [r, a, d] of parts) {
           if (f * r > 16000) continue;
           const o = osc(c, 'sine', f * r, t), g = c.createGain();
-          envAD(g, t, a * v, 0.002, base * d); o.connect(g); g.connect(p); o.start(t); o.stop(end);
+          // a fast partial is silent long before the fundamental: stop it at 7 of its own time constants (-61 dB)
+          envAD(g, t, a * v, 0.002, base * d); o.connect(g); g.connect(p); o.start(t); o.stop(Math.min(end, t + 0.002 + base * d * 7));
         }
         // "ombak": the paired, slightly detuned instrument that makes gamelan shimmer
         const o2 = osc(c, 'sine', f + 5.5 * U.clamp(f / 300, 0.4, 1.6), t), g2 = c.createGain();
@@ -2522,7 +2580,7 @@ CY.A = (() => {
     },
     lead: {
       name: 'Lead', play(e, t, f, v, pan, dur, dest, opts) {
-        const c = e.ctx, R = 0.2, hold = Math.max(0.1, dur), end = t + hold + R * 3 + 0.05;
+        const c = e.ctx, R = 0.2, hold = Math.max(0.1, dur), end = t + hold + (R / 3) * 7 + 0.01;   // stop at -61 dB
         const f0 = opts && opts.fromF > 20 ? opts.fromF : f;
         const lfo = osc(c, 'sine', 5.6, t), lg = c.createGain();
         lg.gain.setValueAtTime(0, t); lg.gain.setValueAtTime(0, t + 0.2); lg.gain.linearRampToValueAtTime(13, t + 0.55); lfo.connect(lg);
@@ -2547,20 +2605,23 @@ CY.A = (() => {
     tanbur: {
       name: 'Tanbur', play(e, t, f, v, pan, dur, dest, opts) {
         const c = e.ctx, p = e.pan(pan, dest);
-        const k = e.ks(f);
+        const k = e.ks(f, true) || e.ks(f), t0 = t + (k.lat || 0);   // a baked string starts where the live shaper's output would
         const s = c.createBufferSource(); s.buffer = k.buf;
         if (opts && opts.fromF > 20) {
-          s.playbackRate.setValueAtTime(k.rate * (opts.fromF / f), t);
-          s.playbackRate.exponentialRampToValueAtTime(k.rate, t + 0.085);
-        } else s.playbackRate.setValueAtTime(k.rate, t);
-        // jawari resonant buzz bridge
-        const sh = c.createWaveShaper(); sh.curve = JAWARI_CURVE; sh.oversample = '2x';
-        const bp = c.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = Math.min(f * 3.2, 4200); bp.Q.value = 2.6; bp.gain.value = 7;
+          s.playbackRate.setValueAtTime(k.rate * (opts.fromF / f), t0);
+          s.playbackRate.exponentialRampToValueAtTime(k.rate, t0 + 0.085);
+        } else s.playbackRate.setValueAtTime(k.rate, t0);
         const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(12000, f * (7 + 10 * v)), t);
         lp.frequency.setTargetAtTime(Math.min(4500, f * 3.5), t + 0.02, 0.45);
         const g = c.createGain(); g.gain.value = 0.294 * v;
-        s.connect(sh); sh.connect(bp); bp.connect(lp); lp.connect(g); g.connect(p);
-        s.start(t); s.stop(t + k.buf.duration / k.rate);
+        if (k.baked) s.connect(lp);                 // jawari bridge + its EQ are already in the baked string
+        else {                                      // first moments only, until the bake is ready
+          const sh = c.createWaveShaper(); sh.curve = JAWARI_CURVE; sh.oversample = '2x';
+          const bp = c.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = Math.min(f * 3.2, 4200); bp.Q.value = 2.6; bp.gain.value = 7;
+          s.connect(sh); sh.connect(bp); bp.connect(lp);
+        }
+        lp.connect(g); g.connect(p);
+        s.start(t0); s.stop(t0 + k.buf.duration / k.rate);
         // sympathetic shimmering strings (octave + fifth bloom)
         const tau = U.clamp(1.6 * Math.pow(300 / f, 0.35), 0.5, 2.8);
         const end = t + tau * 4.5;
@@ -2584,7 +2645,9 @@ CY.A = (() => {
             g.gain.setValueAtTime(0, t);
             g.gain.linearRampToValueAtTime(a * v, t + 0.18 + r * 0.02);
             g.gain.setTargetAtTime(0, t + Math.min(hold, 0.8), tau * d);
-            o.connect(g); g.connect(mg, 0, ch); o.start(t); o.stop(end);
+            const stop = Math.min(end, t + Math.min(hold, 0.8) + tau * d * 7);   // fast partials stop when silent
+            g.gain.setTargetAtTime(0, stop - 0.06, 0.008);     // and no partial is ever cut while still audible
+            o.connect(g); g.connect(mg, 0, ch); o.start(t); o.stop(stop);
           }
         }
         mg.connect(e.pan(pan * 0.5, dest));
@@ -2592,7 +2655,7 @@ CY.A = (() => {
     },
     acid: {
       name: 'Acid', play(e, t, f, v, pan, dur, dest, opts) {
-        const c = e.ctx, hold = Math.max(0.08, dur), R = 0.09, end = t + hold + R * 4;
+        const c = e.ctx, hold = Math.max(0.08, dur), R = 0.09, end = t + hold + (R / 3) * 7 + 0.01;   // stop at -61 dB
         const f0 = opts && opts.fromF > 20 ? opts.fromF : f;
         const s1 = osc(c, 'sawtooth', f0, t), s2 = osc(c, 'square', f0, t);
         if (f0 !== f) {
@@ -2755,9 +2818,157 @@ CY.A = (() => {
     },
   };
 
+  // ---------------------------------------------------------------- pre-rendered voices
+  // The live audio thread pays for every node of every sounding note. Two voices are fixed sounds that only get
+  // scaled or resampled afterwards, so they are rendered once per sample rate and replayed as one buffer:
+  //  - a drum hit is linear in velocity (only its last gain sees it): ~10-25 nodes per hit become 3. Pieces with
+  //    noise keep 3 noise variants, picked by the note's seeded randomness -> live, WAV and stems stay identical;
+  //  - the tanbur's jawari shaper is memoryless and its bridge EQ scales with pitch, so both are baked into the
+  //    six reference strings. The live shaper delays the string by its oversampling latency (Chrome: 128 samples),
+  //    which sets how the string's octave lines up with the sympathetic octave sine; the bake removes its own
+  //    latency and the note starts the string that much later, so the two stay aligned at every pitch.
+  // Until a buffer is ready the live engine plays the original graph; offline renders wait for all of them.
+  let voiceCache = true;                   // tests switch it off to compare against the original graphs
+  function hitLen(H) {
+    let L = 0.05;
+    for (const T of [].concat(H.tone || [])) L = Math.max(L, (T.att || 0.001) + T.d * 7 + 0.02);
+    for (const N of [].concat(H.noise || [])) { const last = N.bursts ? N.bursts[N.bursts.length - 1] : 0; L = Math.max(L, (N.att || 0.0008) + last + N.d * 7 + 0.03); }
+    if (H.metal) L = Math.max(L, H.metal.d * 7 + 0.02);
+    if (H.fm) L = Math.max(L, H.fm.d * 7 + 0.03);
+    return L;
+  }
+  const hitNoise = (variant) => U.rng(4100 + variant * 7919);   // noise offsets of variant k (cached and live alike)
+  // Each voice set is ONE offline render with the hits laid end to end, then sliced (one render per hit meant 76
+  // offline contexts, each with its own thread and ~0.1 s of fixed start-up latency). Every hit starts on a 128-frame
+  // render-quantum boundary, where Chrome's oscillators start cleanly, and a pause after each one keeps filter tails
+  // out of the next slot; a slot is the same synthesis as the original graph played at that moment (tests/voice_null).
+  // A slot also needs a start time that maps back to exactly its frame: Chrome turns seconds into frames as t * sr,
+  // and for ~14% of quantum boundaries (at / sr) * sr slips by one frame, which shifts the hit and its oscillators'
+  // phase. Such boundaries are skipped (never more than a few in a row).
+  const Q128 = 128;
+  function slotAt(n, sr) { let at = Math.ceil(n / Q128) * Q128; while ((at / sr) * sr !== at) at += Q128; return at; }
+  // gentle: render in one-second pieces, each one started from the main thread when it has a moment, so a bake
+  // during playback never takes a whole core away from the page on a small machine. Exports render at full speed.
+  function startRender(oc, gentle) {
+    if (gentle && typeof oc.suspend === 'function') {
+      try {
+        const q = Math.floor(oc.sampleRate / Q128) * Q128;
+        for (let f = q; f < oc.length - Q128; f += q) oc.suspend(f / oc.sampleRate).then(() => setTimeout(() => oc.resume().catch(() => {}), 0), () => {});
+      } catch (e) { /* no suspend on offline contexts here: render in one go */ }
+    }
+    return oc.startRendering();
+  }
+  async function renderKit(sr, kit, gentle) {
+    const pieces = KITS[kit].pieces, pad = Math.ceil(0.25 * sr), plan = [];
+    let at = 0;
+    pieces.forEach((pc, i) => {
+      const len = Math.ceil(hitLen(pc.H) * sr) + 16;
+      for (let k = 0; k < (pc.H.noise ? 3 : 1); k++) { plan.push({ i, k, at, len }); at = slotAt(at + len + pad, sr); }
+    });
+    const oc = new OfflineAudioContext(1, at, sr);
+    const nd = noiseData(sr), nb = oc.createBuffer(1, nd.length, sr); nb.copyToChannel(nd, 0);
+    for (const p of plan) {
+      const r = hitNoise(p.k);
+      const shim = {
+        ctx: oc,
+        pan: (pp, dest) => { const g = oc.createGain(); g.connect(dest); return g; },
+        noiseSrc(t, dur) { const n = oc.createBufferSource(); n.buffer = nb; n.loop = true; n.start(t, r() * 1.6); n.stop(t + dur); return n; },
+      };
+      hit(shim, p.at / sr, 1, 0, oc.destination, pieces[p.i].H);
+    }
+    const y = (await startRender(oc, gentle)).getChannelData(0), out = pieces.map(() => []);
+    for (const p of plan) {
+      const buf = new AudioBuffer({ length: p.len, numberOfChannels: 1, sampleRate: sr });
+      buf.copyToChannel(y.subarray(p.at, p.at + p.len), 0); buf.slotT = p.at / sr; out[p.i][p.k] = buf;
+    }
+    return out;
+  }
+  // The tanbur's jawari shaper + formant peak, baked into the six reference strings. The shaper is 2x oversampled,
+  // which delays its output (128 samples in Chrome): an impulse through a seventh shaper in the same render measures
+  // that delay, the bake has it cut off, and the live note starts that much later instead, like the original path.
+  async function bakeTanburs(sr, gentle) {
+    const probe = slotAt(2048, sr), pad = Math.ceil(0.25 * sr), plan = [];
+    let at = probe;
+    for (const ref of KS_REFS) { const d = ksData(sr, ref); plan.push({ ref, d, at }); at = slotAt(at + d.data.length + pad, sr); }
+    const oc = new OfflineAudioContext(1, at, sr);
+    const ib = oc.createBuffer(1, 2048, sr); ib.getChannelData(0)[256] = 0.01;
+    const is = oc.createBufferSource(); is.buffer = ib;
+    const ish = oc.createWaveShaper(); ish.curve = JAWARI_CURVE; ish.oversample = '2x';
+    is.connect(ish); ish.connect(oc.destination); is.start(0);
+    for (const p of plan) {
+      const b = oc.createBuffer(1, p.d.data.length, sr); b.copyToChannel(p.d.data, 0);
+      const s = oc.createBufferSource(); s.buffer = b;
+      const sh = oc.createWaveShaper(); sh.curve = JAWARI_CURVE; sh.oversample = '2x';
+      const bp = oc.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = Math.min(p.d.f * 3.2, 4200); bp.Q.value = 2.6; bp.gain.value = 7;
+      s.connect(sh); sh.connect(bp); bp.connect(oc.destination); s.start(p.at / sr);
+    }
+    const y = (await startRender(oc, gentle)).getChannelData(0);
+    let pk = 0, L = 0;
+    for (let i = 0; i < probe; i++) if (Math.abs(y[i]) > pk) { pk = Math.abs(y[i]); L = i - 256; }
+    const out = new Map();
+    for (const p of plan) {
+      const n = p.d.data.length, buf = new AudioBuffer({ length: n, numberOfChannels: 1, sampleRate: sr });
+      buf.copyToChannel(y.subarray(p.at + L, p.at + L + n), 0);   // the bake's own shaper delay removed
+      buf.lat = L / sr;                                            // ... and re-applied when the note starts
+      out.set(p.ref, buf);
+    }
+    return out;
+  }
+  // The bakes run one at a time with a pause in between, in the background; a set that a note asks for jumps the
+  // queue, and until it is ready that note is played by the original node graph, which sounds the same.
+  const KITC = new Map(), TANC = new Map(), VQ = [];
+  let vqRun = false;
+  function bakeJob(map, key, make) {
+    let done; const p = new Promise((r) => { done = r; });
+    map.set(key, p);
+    VQ.push({ map, key, run: (gentle) => Promise.resolve().then(() => make(gentle)).then((b) => { map.set(key, b); done(b); }, () => { map.delete(key); done(null); }) });
+    if (!vqRun) runVQ();
+    return p;
+  }
+  async function runVQ() {
+    vqRun = true;
+    try { while (VQ.length) { await VQ.shift().run(true); await new Promise((r) => setTimeout(r, 0)); } } finally { vqRun = false; }
+  }
+  function bump(map, key) { const i = VQ.findIndex((j) => j.map === map && j.key === key); if (i > 0) VQ.unshift(VQ.splice(i, 1)[0]); }
+  function queueKit(sr, kit) {   // -> the kit's buffers, the pending promise, or null
+    const key = sr + '|' + kit, c = KITC.get(key);
+    if (c || typeof OfflineAudioContext === 'undefined') return c || null;
+    return bakeJob(KITC, key, (gentle) => renderKit(sr, kit, gentle));
+  }
+  function queueTan(sr) {
+    const key = String(sr), c = TANC.get(key);
+    if (c || typeof OfflineAudioContext === 'undefined') return c || null;
+    return bakeJob(TANC, key, (gentle) => bakeTanburs(sr, gentle));
+  }
+  /** buffers (one per noise variant) for one kit piece, or null while its kit is still baking */
+  function hitBufs(sr, kit, idx) {
+    if (!voiceCache) return null;
+    const c = queueKit(sr, kit);
+    if (Array.isArray(c)) return c[idx] || null;
+    if (c) bump(KITC, sr + '|' + kit);
+    return null;
+  }
+  /** the baked tanbur string for one reference pitch, or null while the set is still baking */
+  function tanBuf(sr, ref) {
+    if (!voiceCache) return null;
+    const c = queueTan(sr);
+    if (c instanceof Map) return c.get(ref) || null;
+    if (c) bump(TANC, String(sr));
+    return null;
+  }
+  /** queue every pre-rendered voice set for this sample rate (the start screen does this for 48 kHz, before any
+   *  music plays); `now` (an export is waiting) runs this rate's pending ones at once, at full speed */
+  function prepareVoices(sr, now) {
+    if (!voiceCache) return Promise.resolve([]);
+    const ps = Object.keys(KITS).map((kit) => queueKit(sr, kit)).concat([queueTan(sr)]);
+    if (now) for (let i = VQ.length - 1; i >= 0; i--) if (VQ[i].key.split('|')[0] === String(sr)) VQ.splice(i, 1)[0].run(false);
+    return Promise.all(ps.filter((p) => p && p.then));
+  }
+
   // ---------------------------------------------------------------- offline render + WAV
   async function render(seconds, schedule, opts = {}) {
     const sr = opts.sampleRate || 48000;
+    await prepareVoices(sr, true);
     const ctx = new OfflineAudioContext(2, Math.ceil(seconds * sr), sr);
     const eng = new Engine(ctx, { volume: opts.volume, bpm: opts.bpm, raw: opts.raw });
     if (opts.fx) eng.setFX(opts.fx, true);
@@ -2824,7 +3035,9 @@ CY.A = (() => {
     return node;
   }
 
-  return { Engine, INST, KITS, render, wav24, wavF32Bytes, startClock, addModule };
+  return { Engine, INST, KITS, render, wav24, wavF32Bytes, startClock, addModule, prepareVoices, setVoiceCache: (on) => { voiceCache = !!on; },
+    /** tests: the start time a drum variant was baked at (48 kHz) */
+    slotTime: (kit, idx, k) => { const c = KITC.get('48000|' + kit); return Array.isArray(c) ? c[idx][k].slotT : null; } };
 })();
 
 /* ============================================================================
@@ -3921,12 +4134,15 @@ CY.App = (() => {
       // iPhone/iPad: play through the silent switch like a music app (Audio Session API; ignored elsewhere)
       try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* not supported */ }
       const AC = window.AudioContext || window.webkitAudioContext;
-      ctx = new AC({ latencyHint: 'interactive' });
+      // 'stable' doubles the device buffer (Windows: 10 -> 20 ms) so a busy moment does not break the sound up
+      R.audioStable = (() => { try { return localStorage.getItem('cymatica.audio') === 'stable'; } catch (e) { return false; } })();
+      ctx = new AC({ latencyHint: R.audioStable ? 'playback' : 'interactive' });
       eng = new A.Engine(ctx, { volume: S.vol, bpm: S.bpm });
       for (const [id, [v, r, d]] of Object.entries(STRIP_DEFAULTS)) eng.setStrip(id, v, r, d, true);
       eng.setFX(S.fx, true);
       syncStrips(true);
       setInterval(() => { if (SCH.clock === 'timer' || performance.now() - SCH.lastWake > 60) pump(); }, 25);
+      setInterval(watchDropouts, 1000);
       A.startClock(ctx, () => { SCH.clock = 'worklet'; pump(); }).catch(() => { SCH.clock = 'timer'; });
       if (ctx.state !== 'running') ctx.resume();
       return true;
@@ -3938,6 +4154,32 @@ CY.App = (() => {
   }
   function syncStrips(instant, at) { if (eng) for (const h of hearts) eng.setStrip(h.id, h.vol, h.rev, h.dly, instant, at); }
   function syncFX(instant, at) { if (eng) eng.setFX(S.fx, instant, at); }
+  // ---- audio dropouts: the output device ran dry (the audio thread missed its deadline). Counted while playing,
+  // after an 8 s settle; if they keep coming, offer the larger 'stable' buffer once per session.
+  const DROP = { base: null, since: 0, recent: [], offered: false };
+  R.dropouts = 0;
+  function watchDropouts() {
+    const ps = ctx && ctx.playbackStats;
+    if (!ps || !T.playing || document.hidden) { DROP.base = null; return; }
+    const ev = ps.underrunEvents, now = performance.now();
+    if (DROP.base == null) { DROP.base = ev; DROP.since = now; return; }
+    const d = ev - DROP.base; DROP.base = ev;
+    if (now - DROP.since < 8000) return;
+    if (d > 0) { R.dropouts += d; DROP.recent.push([now, d]); }
+    DROP.recent = DROP.recent.filter(([t]) => now - t < 20000);
+    if (!R.audioStable && !DROP.offered && DROP.recent.reduce((a, [, n]) => a + n, 0) >= 3) {
+      DROP.offered = true;
+      UI().toast('The sound is breaking up on this device. Stable audio gives it a buffer twice as long (about 10 ms more delay); the page reloads, then press Resume.', { ms: 20000, label: 'Use stable audio', fn: () => setAudioMode('stable') });
+    }
+  }
+  /** 'stable' (bigger device buffer) or 'fast' (lowest latency): saved, then the page reloads with the song kept */
+  function setAudioMode(mode) {
+    try {
+      localStorage.setItem('cymatica.audio', mode);
+      if (!R.noPersist) localStorage.setItem('cymatica.v1', JSON.stringify(serialize(true)));
+    } catch (e) { /* storage blocked: the mode applies only if it could be saved */ }
+    location.reload();
+  }
 
   // ------------------------------------------------------------------ transport
   const tickDur = () => 60 / (R.extBpm || S.bpm) / 4;
@@ -5524,6 +5766,9 @@ CY.App = (() => {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem('cymatica.v1') || 'null'); } catch (e) { saved = null; }
     UI().splashSetup({ shared: !!shared, resume: !!(saved && saved.hearts && saved.hearts.length) });
+    // bake the pre-rendered drum and tanbur voices while the start screen shows, before any music plays (48 kHz, the
+    // usual device rate; an engine at another rate bakes what it needs on first use, gently)
+    if (!(+qs.get('bench') > 0)) setTimeout(() => { const go = () => A.prepareVoices(48000).catch(() => {}); typeof requestIdleCallback === 'function' ? requestIdleCallback(go, { timeout: 2000 }) : go(); }, 1200);
     R.pending = { shared, saved };
     requestAnimationFrame((t) => { lastT = t; frame(t); });
     if (+qs.get('bench') > 0) runBench(+qs.get('bench'));
@@ -5580,7 +5825,7 @@ CY.App = (() => {
     transpose, shiftTime, clearHeart, seedHeart, removeHeart, plant, addHeart, commit, commitSoon, undo, redo, canUndo: () => H.i > 0, canRedo: () => H.i < H.stack.length - 1,
     applyEuclidean, applySpiral, applyStar, mirrorHeart, invertHeart, mutateHeart,
     saveScene, recallScene, clearScene, setSongMode, arrAdd, arrRemove, arrMove, arrBars, hasSong, sceneName,
-    setPhysics, setPalette, setCamMode, setInterference, setEvolve, setSpectrum, setFXParam, setXY, setFreeze, toggleMic, setMicCrystallize,
+    setPhysics, setPalette, setCamMode, setInterference, setEvolve, setSpectrum, setFXParam, setXY, setFreeze, toggleMic, setMicCrystallize, setAudioMode,
     serialize, load, loadDemo, blank, surprise, cinema, setNoUI, bounce, exportMidi, midiBytes, exportStems, renderAudio, toggleVideo, startVideo, get recording() { return !!video; },
     SCH, ST, view, songForExport, timeOfTick, gridTime, layout, hitTest, setPerformance, setSand, TIERS, AQ,
     setTouchPlay(v) { R.touchPlay = !!v; }, setPerform(v) { R.perform = !!v; layout(); },
@@ -5815,6 +6060,11 @@ CY.UI = (() => {
     const pills = perfPills(() => rebuildPop());
     pills.style.padding = '0 10px 8px';
     pop.append(pills);
+    pop.append(h('h5', null, 'Audio buffer'));
+    const ab = h('div', { class: 'pills', style: { padding: '0 10px 8px' } }), st = (() => { try { return localStorage.getItem('cymatica.audio') === 'stable'; } catch (e) { return false; } })();
+    ab.append(h('button', { class: 'pill' + (st ? '' : ' on'), title: 'Lowest delay (10 ms buffer)', onclick: () => { if (st) App().setAudioMode('fast'); } }, 'Low latency'));
+    ab.append(h('button', { class: 'pill' + (st ? ' on' : ''), title: 'Twice the buffer: fewer dropouts on a busy device (reloads the page, your song is kept)', onclick: () => { if (!st) App().setAudioMode('stable'); } }, 'Stable'));
+    pop.append(ab);
   }
 
   // ------------------------------------------------------------------ left drawer (Cosmos + Live FX Console)
@@ -6058,7 +6308,8 @@ CY.UI = (() => {
     const fps = Math.round(AQ.fps || st.fps || 0);
     const lead = AQ.auto ? `Auto chose ${t.name}` : AQ.ecoDefault ? 'Eco, the default on computers' : `Fixed at ${t.name}`;
     const tail = AQ.auto ? '. Auto picks the richest look this device keeps smooth.' : AQ.ecoDefault ? '. Pick a higher level if this computer keeps up; your choice is remembered.' : '';
-    return `${lead}${fps ? ` · ${fps} fps` : ''} · ${G.BW}×${G.BH} px · ${(G.count / 1000).toFixed(0)}k grains${tail}`;
+    const drops = A.ctx && A.ctx.playbackStats ? ` · audio dropouts ${A.R.dropouts}` : '';
+    return `${lead}${fps ? ` · ${fps} fps` : ''} · ${G.BW}×${G.BH} px · ${(G.count / 1000).toFixed(0)}k grains${drops}${tail}`;
   }
   function perfPills(after) {
     const A = App(), AQ = A.AQ, box = h('div', { class: 'pills' });
@@ -6422,7 +6673,7 @@ CY.UI = (() => {
   window.addEventListener('error', (e) => window.__cymErrors.push(String(e.message)));
   window.addEventListener('unhandledrejection', (e) => window.__cymErrors.push('promise: ' + String(e.reason && e.reason.message || e.reason)));
   const q0 = new URLSearchParams(location.search);
-  if (q0.has('resetlocal')) { try { localStorage.removeItem('cymatica.v1'); localStorage.removeItem('cymatica.hints'); localStorage.removeItem('cymatica.perf'); localStorage.removeItem('cymatica.perfTip'); } catch (e) { /* ignore */ } }
+  if (q0.has('resetlocal')) { try { localStorage.removeItem('cymatica.v1'); localStorage.removeItem('cymatica.hints'); localStorage.removeItem('cymatica.perf'); localStorage.removeItem('cymatica.perfTip'); localStorage.removeItem('cymatica.audio'); } catch (e) { /* ignore */ } }
   if (q0.has('latprobe')) {
     (async () => {
       const out = [];

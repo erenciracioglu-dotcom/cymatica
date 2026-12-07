@@ -22,6 +22,7 @@ Make music by placing glowing crystals around instrument "hearts". Each heart se
 - It is a single HTML file with no server and no outside requests. It works offline and autosaves in your browser. To move a song to another device, use **File → Share link** or save it as a file.
 - Best in Chrome or Edge, on a computer or an Android tablet. Safari and Firefox should work but have not been tested. Safari has no Web MIDI, so the MIDI features are unavailable there.
 - On a computer it opens on **Eco**, the lightest setting, so it runs smoothly on any machine. For more detail open **File → Performance** and pick Light, Balanced, High or Ultra, or **Auto** to let it adjust to your graphics card. Your choice is remembered. Phones and tablets start on a light setting with Auto on. Adding `?tier=high` (or any level) to the address forces that level for one visit.
+- If the sound crackles or breaks up on a busy computer, open **File → Audio buffer** and pick **Stable**: it gives the sound card a buffer twice as long (about 10 ms more delay). The app also offers this itself if it notices dropouts.
 - Phones work, but a tablet or a computer is more comfortable.
 
 ## Türkçe
@@ -31,3 +32,5 @@ Parlayan "kalplerin" etrafına kristaller yerleştirerek müzik yapın. Her kalp
 Sahneler ve şarkı modu, WAV, ayrı enstrüman kanalları (stem), MIDI ve video dışa aktarımı, tablet için çok parmaklı performans modu ve makam dizileri (53 koma) vardır. Tek bir HTML dosyasıdır, internetsiz çalışır.
 
 Bilgisayarda en hafif ayar olan **Eco** ile açılır, böylece her makinede akıcı çalışır. Daha zengin görüntü için **File → Performance** menüsünden Light, Balanced, High ya da Ultra'yı, ekran kartına göre kendisi ayarlasın isterseniz **Auto**'yu seçin; seçiminiz hatırlanır. Telefon ve tablet hafif bir ayarla ve Auto açık olarak başlar.
+
+Yoğun bir bilgisayarda ses cızırdar ya da kesilirse **File → Audio buffer** menüsünden **Stable**'ı seçin: ses kartına iki kat uzun bir tampon verir (yaklaşık 10 ms daha fazla gecikme). Kesilmeleri fark ederse uygulama bunu kendisi de önerir.
