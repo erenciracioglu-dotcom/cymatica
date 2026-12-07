@@ -5024,7 +5024,12 @@ CY.App = (() => {
     if (!R.started) {
       R.started = true; UI().splash(false);
       // only Windows laptops can switch to a stronger GPU; phones, tablets and Macs never see this tip
-      if (R.integrated && R.device === 'desktop' && /Windows/.test(navigator.userAgent) && !R.noPersist) {
+      if (AQ.ecoDefault && !R.noPersist) {
+        let seen = false;
+        try { seen = !!localStorage.getItem('cymatica.perfTip'); localStorage.setItem('cymatica.perfTip', '1'); } catch (e) { seen = true; }
+        if (!seen) setTimeout(() => UI().toast('Started on Eco, the lightest setting, so it runs smoothly on any computer. For more detail open File → Performance; your choice is remembered.', { ms: 11000 }), 2500);
+      }
+      if (R.integrated && R.device === 'desktop' && AQ.tier >= 2 && /Windows/.test(navigator.userAgent) && !R.noPersist) {
         const how = location.protocol === 'file:' ? 'open CYMATICA with CYMATICA.bat (it starts Chrome on the high-performance GPU), or set' : 'set';
         setTimeout(() => UI().toast(`Running on integrated graphics. For full speed ${how} your browser to “High performance” in Windows graphics settings.`, { ms: 11000 }), 2500);
       }
@@ -5390,7 +5395,7 @@ CY.App = (() => {
     { id: 'high', name: 'High', q: 'high', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
     { id: 'ultra', name: 'Ultra', q: 'ultra', dpr: 2, bloom: 7, wave: true, sparks: 1600 },
   ];
-  const AQ = { tier: 3, auto: true, start: 3, max: 3, last: 0, good: 0, failed: new Map(), probe: 0, n: 0, fps: 0, win: [], winT: 0 };
+  const AQ = { tier: 3, auto: true, start: 3, max: 3, last: 0, good: 0, failed: new Map(), probe: 0, n: 0, fps: 0, win: [], winT: 0, chosen: false, ecoDefault: false };
   /** what kind of device this is: phone / tablet / desktop (+ low-end hints) */
   function deviceProfile() {
     const ua = navigator.userAgent || '';
@@ -5415,6 +5420,8 @@ CY.App = (() => {
   }
   /** user choice: 'auto' or a tier id (or a raw sand density from the old menu) */
   function setPerformance(id) {
+    AQ.chosen = true; AQ.ecoDefault = false;
+    if (!R.noPersist) try { localStorage.setItem('cymatica.perf', id); } catch (e) { /* storage blocked */ }
     if (id === 'auto') { AQ.auto = true; applyTier(AQ.start); }
     else {
       const i = TIERS.findIndex((t) => t.id === id);
@@ -5423,7 +5430,7 @@ CY.App = (() => {
     }
     UI().refreshDrawers();
   }
-  function setSand(q) { AQ.auto = false; G.setQuality(q); UI().refreshDrawers(); }
+  function setSand(q) { AQ.auto = false; AQ.ecoDefault = false; G.setQuality(q); UI().refreshDrawers(); }
   // a tier that proved too slow waits 30 s, then 60 s before another try; after 3 failures it stays off for the session
   function markFailed(i) { const f = AQ.failed.get(i) || { n: 0, t: 0 }; f.n++; f.t = R.time; AQ.failed.set(i, f); }
   function mayTry(i) { const f = AQ.failed.get(i); return !f || (f.n < 3 && R.time - f.t > 30 * 2 ** (f.n - 1)); }
@@ -5475,9 +5482,15 @@ CY.App = (() => {
     AQ.start = dev.kind === 'phone' ? (dev.weak ? 0 : 1) : dev.kind === 'tablet' ? 1 : R.integrated ? 2 : 3;
     AQ.max = dev.kind === 'desktop' ? 3 : 2;        // phones and tablets climb at most to Balanced on their own
     const forced = TIERS.findIndex((t) => t.id === qs.get('tier'));
-    if (forced >= 0) { AQ.auto = false; applyTier(forced); }
+    let kept = null;
+    if (!(+qs.get('bench') > 0)) try { kept = localStorage.getItem('cymatica.perf'); } catch (e) { /* storage blocked */ }
+    const keptIdx = TIERS.findIndex((t) => t.id === kept);
+    if (forced >= 0) { AQ.auto = false; applyTier(forced); }                                   // ?tier= forces a level for this visit
     else if (qs.get('q')) { AQ.auto = false; applyTier(AQ.start); G.setQuality(qs.get('q')); }
-    else applyTier(AQ.start);
+    else if (kept === 'auto') { AQ.chosen = true; applyTier(AQ.start); }                       // the user's own choice is remembered
+    else if (keptIdx >= 0) { AQ.chosen = true; AQ.auto = false; applyTier(keptIdx); }
+    else if (dev.kind === 'desktop') { AQ.auto = false; applyTier(0); AQ.ecoDefault = true; }  // computers open on Eco; raise it in File → Performance
+    else applyTier(AQ.start);                                                                  // phones and tablets: Auto from a light start
     UI().init();
     CY.Midi.attach(CY.App, onMidi);
     cv.addEventListener('pointerdown', onDown);
@@ -6030,7 +6043,9 @@ CY.UI = (() => {
   function perfText() {
     const A = App(), AQ = A.AQ, t = A.TIERS[AQ.tier], st = A.stats();
     const fps = Math.round(AQ.fps || st.fps || 0);
-    return `${AQ.auto ? 'Auto chose' : 'Fixed at'} ${t.name}${fps ? ` · ${fps} fps` : ''} · ${G.BW}×${G.BH} px · ${(G.count / 1000).toFixed(0)}k grains` + (AQ.auto ? '. Auto picks the richest look this device keeps smooth.' : '');
+    const lead = AQ.auto ? `Auto chose ${t.name}` : AQ.ecoDefault ? 'Eco, the default on computers' : `Fixed at ${t.name}`;
+    const tail = AQ.auto ? '. Auto picks the richest look this device keeps smooth.' : AQ.ecoDefault ? '. Pick a higher level if this computer keeps up; your choice is remembered.' : '';
+    return `${lead}${fps ? ` · ${fps} fps` : ''} · ${G.BW}×${G.BH} px · ${(G.count / 1000).toFixed(0)}k grains${tail}`;
   }
   function perfPills(after) {
     const A = App(), AQ = A.AQ, box = h('div', { class: 'pills' });
@@ -6394,7 +6409,7 @@ CY.UI = (() => {
   window.addEventListener('error', (e) => window.__cymErrors.push(String(e.message)));
   window.addEventListener('unhandledrejection', (e) => window.__cymErrors.push('promise: ' + String(e.reason && e.reason.message || e.reason)));
   const q0 = new URLSearchParams(location.search);
-  if (q0.has('resetlocal')) { try { localStorage.removeItem('cymatica.v1'); localStorage.removeItem('cymatica.hints'); } catch (e) { /* ignore */ } }
+  if (q0.has('resetlocal')) { try { localStorage.removeItem('cymatica.v1'); localStorage.removeItem('cymatica.hints'); localStorage.removeItem('cymatica.perf'); localStorage.removeItem('cymatica.perfTip'); } catch (e) { /* ignore */ } }
   if (q0.has('latprobe')) {
     (async () => {
       const out = [];
