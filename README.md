@@ -10,6 +10,7 @@ Make music by placing glowing crystals around instrument "hearts". Each heart se
 
 - **Compose by placing crystals:** a circle of crystals is a chord, a spiral is an arpeggio, a ray is a rhythm. 16 instruments and drum kits, including Turkish makam scales in exact 53-comma tuning, gamelan, tanbur and ney.
 - **Shape the loops:** ring speed (½× to 2×), direction, ratchets, probability, glide, symmetry painting and pattern generators.
+- **Walking crystals:** turn on **Crystal Brush → Walk** in an instrument's panel and click a crystal. Every loop it moves one note along its own ring, up one side and down the other (click again to reverse, again to stop). With **Follow chords** on it steps only from chord tone to chord tone. **Motion → Walk** sets every 1, 2 or 4 loops.
 - **Build a song:** capture up to 8 scenes, arrange them, and play the arrangement in Song Mode.
 - **Export:** WAV, stems (one WAV per instrument in a ZIP), MIDI and video. Every export contains exactly what you heard live.
 - **Perform:** Perform mode gives big pads for tablets with multitouch, plus MIDI keyboard input and MIDI clock sync with a DAW.
@@ -30,6 +31,8 @@ Make music by placing glowing crystals around instrument "hearts". Each heart se
 Parlayan "kalplerin" etrafına kristaller yerleştirerek müzik yapın. Her kalp her döngüde bir halka gönderir; halkanın değdiği her kristal çalar. Kalbe uzaklık zamanı, kalbin etrafındaki yükseklik perdeyi, sağ ve sol da stereo konumunu belirler. Arkadaki kum, duyduğunuz notaların desenlerini çizer.
 
 Sahneler ve şarkı modu, WAV, ayrı enstrüman kanalları (stem), MIDI ve video dışa aktarımı, tablet için çok parmaklı performans modu ve makam dizileri (53 koma) vardır. Tek bir HTML dosyasıdır, internetsiz çalışır.
+
+**Yürüyen kristaller:** Bir enstrümanın panelinde **Crystal Brush → Walk**'u açıp bir kristale tıklayın. Kristal her döngüde kendi halkasında bir nota ilerler: bir yandan yukarı çıkar, öbür yandan iner (bir daha tıklayınca ters yöne döner, bir daha tıklayınca durur). **Follow chords** açıksa yalnızca akor seslerinde durarak ilerler. **Motion → Walk** ile her 1, 2 ya da 4 döngüde bir hareket etmesini seçebilirsiniz.
 
 Bilgisayarda en hafif ayar olan **Eco** ile açılır, böylece her makinede akıcı çalışır. Daha zengin görüntü için **File → Performance** menüsünden Light, Balanced, High ya da Ultra'yı, ekran kartına göre kendisi ayarlasın isterseniz **Auto**'yu seçin; seçiminiz hatırlanır. Telefon ve tablet hafif bir ayarla ve Auto açık olarak başlar.
 

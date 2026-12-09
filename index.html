@@ -432,6 +432,7 @@ body.perform #toasts{z-index:7;bottom:auto;top:92px}
       <div><span>Scroll on a crystal</span><span>louder / softer · Shift+Scroll = ratchet (1–4×) · Alt+Scroll = probability</span></div>
       <div><span>Double-click a crystal</span><span>toggle microtonal glide (or ratchet)</span></div>
       <div><span>Alt + drag a crystal</span><span>duplicate it</span></div>
+      <div><span>Crystal Brush → Walk, then click a crystal</span><span>it walks its orbit one note every loop (Follow chords on: chord tone to chord tone) · click again = the other way · again = it stays · Walk every 1, 2 or 4 loops under Motion</span></div>
       <div><span>Drag a heart</span><span>move the whole instrument</span></div>
       <div><span>Double-click empty space</span><span>plant a new instrument</span></div>
       <div><span>Shift + sweep around a heart</span><span>play it live</span></div>
@@ -441,6 +442,7 @@ body.perform #toasts{z-index:7;bottom:auto;top:92px}
       <div><span>Tap / drag in a heart's circle</span><span>place / move crystals, several fingers at once</span></div>
       <div><span>Hold a crystal</span><span>delete it</span></div>
       <div><span>Double-tap a crystal</span><span>glide (or ratchet)</span></div>
+      <div><span>Walk brush on, tap a crystal</span><span>it walks along its orbit · tap again = the other way · again = it stays</span></div>
       <div><span>Perform mode → Fingers: play</span><span>every finger plays the heart it touches</span></div>
       <div><span>Perform XY pad</span><span>1st finger filter + resonance, 2nd finger drive + shimmer</span></div>
       <div><span>Scene pads</span><span>tap = switch on the next downbeat · hold = capture</span></div>
@@ -3694,6 +3696,7 @@ CY.Seq = (() => {
       spd: SPEEDS.includes(+h.spd) ? +h.spd : 1,
       orbit: U.clamp(+h.orbit || 0, 0, 1),
       sym: [1, 2, 3, 4, 6].includes(+h.sym) ? +h.sym : 1,
+      we: [1, 2, 4].includes(+h.we) ? +h.we : 1,
     }));
   }
   function normNotes(sg, S, hearts, firstId = 1) {
@@ -3706,10 +3709,11 @@ CY.Seq = (() => {
       const s = Math.round(+a[1]), p = Math.round(+a[2]);
       if (!(s >= 0 && s < h.N && p >= 0 && p < D.slotsFor(h.inst, S.scale))) continue;
       out.push({ id: id++, h: h.id, s, p, side: +a[3] < 0 ? -1 : 1, v: U.clamp(+a[4] || 0.8, 0.1, 1),
-        r: U.clamp(Math.round(+a[5] || 1), 1, 4), pr: U.clamp(a[6] == null ? 1 : +a[6], 0.1, 1), gl: !!a[7], flash: 0, sup: null });
+        r: U.clamp(Math.round(+a[5] || 1), 1, 4), pr: U.clamp(a[6] == null ? 1 : +a[6], 0.1, 1), gl: !!a[7], w: walkDir(a[8]), flash: 0, sup: null });
     }
     return out;
   }
+  const walkDir = (x) => (+x === 1 || +x === -1 ? +x : 0);
   function check(sg) { if (!sg || !Array.isArray(sg.hearts) || !Array.isArray(sg.notes)) throw new Error('This is not a CYMATICA song file.'); }
   function index(hearts, notes) {
     const idx = new Map();
@@ -3782,6 +3786,61 @@ CY.Seq = (() => {
   const durOf = (S, h) => Math.max(0.12, (h.sus || META[h.inst].sus || 0.5) * (60 / S.bpm));
   const active = (V, h) => !(h.mute || (V.anySolo && !h.solo));
 
+  // ---------------------------------------------------------------- walking crystals
+  // A walking crystal (n.w = 1 or -1) moves one place along its own orbit every `we` loops of its heart. It stays on
+  // its ring, so it keeps its time; the place along the ring sets its pitch and side. It moves one scale step at a
+  // time, or with Follow chords on, from chord tone to chord tone (root, third and fifth of the pattern, which the
+  // follow keeps inside the current chord). w = 1 turns counter-clockwise: up the right side, over the top, down the
+  // left side; the top and bottom notes are not repeated. -1 turns the other way. A place held by a crystal that
+  // stays put is passed over. Like auto-evolve this moves the crystals themselves, at the first step of every new
+  // loop, inside tickEvents, so a live take and every export from the same starting song agree.
+  const loopLen = (h) => (h.dir === 0 ? Math.max(2, h.N * 2 - 2) : h.N);
+  /** angle of a place on an orbit, counter-clockwise from 3 o'clock (y up), in -pi/2 .. 3pi/2 */
+  const angOf = (P, p, side) => (side > 0 ? elevOf(P, p) : Math.PI - elevOf(P, p));
+  /** the places a walking crystal of this heart can stop at, in counter-clockwise order */
+  function walkStops(S, h) {
+    const P = slots(S, h);
+    let ps = Array.from({ length: P }, (_, i) => i);
+    if (h.follow && !D.isDrum(h.inst)) {
+      const sc = M.scale(S.scale), L = sc.cents.length, cd = D.chordDegs(sc), c = centerSlot(S, h);
+      const ct = new Set([0, cd.third, cd.fifth].map((d) => U.mod(d, L)));
+      ps = ps.filter((p) => ct.has(U.mod(p - c, L)));
+    }
+    const out = ps.map((p) => ({ p, side: 1 }));
+    for (let i = ps.length - 2; i >= 1; i--) out.push({ p: ps[i], side: -1 });
+    for (const o of out) o.a = angOf(P, o.p, o.side);
+    return out;
+  }
+  /** the next stop after (p, side) in direction w, passing over places in `taken` ('p:side'); null = stay */
+  function nextStop(stops, P, p, side, w, taken) {
+    const L = stops.length;
+    if (!L) return null;
+    const a = angOf(P, p, side), eps = 1e-9;
+    let i0 = -1;
+    if (w > 0) { for (let i = 0; i < L; i++) if (stops[i].a > a + eps) { i0 = i; break; } if (i0 < 0) i0 = 0; }
+    else { for (let i = L - 1; i >= 0; i--) if (stops[i].a < a - eps) { i0 = i; break; } if (i0 < 0) i0 = L - 1; }
+    for (let j = 0; j < L; j++) {
+      const st = stops[U.mod(i0 + j * (w > 0 ? 1 : -1), L)];
+      if (st.p === p && st.side === side) return null;
+      if (!taken || !taken.has(st.p + ':' + st.side)) return st;
+    }
+    return null;
+  }
+  /** one walk for every walking crystal of heart h (sets n.wf so the picture glides it there) */
+  function walkHeart(V, h) {
+    const mine = V.notes.filter((n) => n.h === h.id);
+    if (!mine.some((n) => n.w)) return;
+    const S = V.S, P = slots(S, h), stops = walkStops(S, h), taken = new Map();
+    const held = (s) => { let t = taken.get(s); if (!t) taken.set(s, (t = new Set())); return t; };
+    for (const n of mine) if (!n.w) held(n.s).add(n.p + ':' + n.side);
+    for (const n of mine) {
+      if (!n.w) continue;
+      const tk = held(n.s), st = nextStop(stops, P, n.p, n.side, n.w, tk);
+      if (st) { n.p = st.p; n.side = st.side; n.wf = 1; }
+      tk.add(n.p + ':' + n.side);
+    }
+  }
+
   // ---------------------------------------------------------------- events
   // event: { kind: 'note'|'drum'|'drone'|'inter', off (ticks after the tick start), hid|strip,
   //          inst, kit, piece, f, midi, v, pan, dur (s), fromF, n (note), x01, y01, ... }
@@ -3791,16 +3850,20 @@ CY.Seq = (() => {
     const d = Math.hypot(gb.cx - ga.cx, gb.cy - ga.cy), ra = ringR(a, k), rb = ringR(b, k);
     return d > 1e-6 && d <= ra + rb && d >= Math.abs(ra - rb) ? { ga, gb, d, ra, rb } : null;
   }
-  /** all sound events of integer tick k. mem carries glide memory between ticks. only = strip filter (stems) */
+  /** all sound events of integer tick k. mem carries glide memory between ticks (mem.hold: no walking, for Beat
+   *  Freeze). only = strip filter (stems). Walking crystals move here, at the first step of a new loop. */
   function tickEvents(V, k, mem, only = null) {
     const S = V.S, out = [], off = chordOff(S, k), td = tickDur(S);
     V.anySolo = V.hearts.some((h) => h.solo);
     for (const h of V.hearts) {
-      if (!active(V, h) || (only != null && only !== h.id)) continue;
       const list = V.idx.get(h.id);
       if (!list) continue;
+      const on = active(V, h) && (only == null || only === h.id), wl = mem.hold ? 0 : loopLen(h) * (h.we || 1);
+      if (!on && !wl) continue;
       const drum = D.isDrum(h.inst), len = stepLen(h);
       for (const st of stepsIn(h, k)) {
+        if (wl && st.c > 0 && st.c % wl === 0) walkHeart(V, h);
+        if (!on) continue;
         const arr = list[stepOf(h, st.c)];
         if (!arr || !arr.length) continue;
         for (const n of arr) {
@@ -3871,7 +3934,7 @@ CY.Seq = (() => {
     const h = pick != null ? V.hearts.find((x) => x.id === pick) || cand[0] : cand[Math.floor(rng() * cand.length)];
     const hn = V.notes.filter((n) => n.h === h.id), P = slots(S, h);
     if (!hn.length) {
-      V.notes.push({ id: (V.notes.reduce((m, n) => Math.max(m, n.id), 0) || 0) + 1, h: h.id, s: 0, p: D.isDrum(h.inst) ? 0 : centerSlot(S, h), side: 1, v: 0.8, r: 1, pr: 1, gl: false, flash: 1, sup: null });
+      V.notes.push({ id: (V.notes.reduce((m, n) => Math.max(m, n.id), 0) || 0) + 1, h: h.id, s: 0, p: D.isDrum(h.inst) ? 0 : centerSlot(S, h), side: 1, v: 0.8, r: 1, pr: 1, gl: false, w: 0, flash: 1, sup: null });
     } else {
       const n = hn[Math.floor(rng() * hn.length)], act = rng();
       if (act < 0.38) n.p = U.clamp(n.p + (rng() < 0.5 ? 1 : -1), 0, P - 1);
@@ -3943,6 +4006,7 @@ CY.Seq = (() => {
     RW, SPEEDS, play, ratio, hash, u01, normSettings, normHearts, normNotes, check, index, compile, songOnly,
     stepOf, stepsIn, stepLen, phase, stepAt, orbitXY, refGeo, radii, slots, centerSlot, elevOf, crystalX, panOf,
     chordOff, noteMidi, tickDur, durOf, tickEvents, touching, ringR, songPos, arrLength, mutate, dedupe, plan,
+    loopLen, angOf, walkStops, nextStop, walkHeart,
   };
 })();
 
@@ -4099,7 +4163,7 @@ CY.App = (() => {
     time: 0, kNow: 0, vq: [], sparks: [], shocks: [], bursts: [], exc: [], agit: 0,
     chordKey: '', mouse: { x: -1e4, y: -1e4 }, placed: 0, quality: null, frameMs: [],
     bands: [0, 0, 0, 0], warp: [0.5, 0.5, 0, 0], freeze: 0, freezeAnchor: 0,
-    brush: { r: 1, pr: 1, gl: false },
+    brush: { r: 1, pr: 1, gl: false, w: 0 },
     scenes: new Array(8).fill(null), sceneIdx: -1, pendingScene: -1, arr: [], songMode: false, songPos: null,
     interArcs: [], mem: { glide: new Map() }, micNote: '', capture: null,
   };
@@ -4291,6 +4355,7 @@ CY.App = (() => {
     if (R.freeze === 0 && kRaw % 16 === 0) barLine(kRaw, t);
     const k = R.freeze > 0 ? R.freezeAnchor + U.mod(kRaw - R.freezeAnchor, R.freeze) : kRaw;
     const td = T.tickDur;
+    R.mem.hold = R.freeze > 0;
     for (const ev of Seq.tickEvents(view(), k, R.mem)) {
       const n = ev.n;
       if (n && n.sup != null) { if (kRaw <= n.sup) continue; n.sup = null; }
@@ -4414,11 +4479,12 @@ CY.App = (() => {
       hearts: hearts.map((h) => ({
         id: h.id, inst: h.inst, x: +h.x.toFixed(4), y: +h.y.toFixed(4), N: h.N,
         vol: +h.vol.toFixed(3), rev: +h.rev.toFixed(3), dly: +h.dly.toFixed(3), oct: h.oct, sus: h.sus,
-        follow: h.follow, mute: h.mute, solo: h.solo, dir: h.dir ?? 1, spd: h.spd ?? 1, orbit: +(h.orbit || 0).toFixed(2), sym: h.sym || 1,
+        follow: h.follow, mute: h.mute, solo: h.solo, dir: h.dir ?? 1, spd: h.spd ?? 1, orbit: +(h.orbit || 0).toFixed(2), sym: h.sym || 1, we: h.we || 1,
       })),
       notes: notes.map((n) => {
         const row = [n.h, n.s, n.p, n.side, +n.v.toFixed(2)];
-        if ((n.r && n.r > 1) || (n.pr != null && n.pr < 0.99) || n.gl) row.push(n.r || 1, +(n.pr == null ? 1 : n.pr).toFixed(2), n.gl ? 1 : 0);
+        if ((n.r && n.r > 1) || (n.pr != null && n.pr < 0.99) || n.gl || n.w) row.push(n.r || 1, +(n.pr == null ? 1 : n.pr).toFixed(2), n.gl ? 1 : 0);
+        if (n.w) row.push(n.w);
         return row;
       }),
     };
@@ -4479,20 +4545,21 @@ CY.App = (() => {
 
   // ------------------------------------------------------------------ edits & sculptors
   function addNote(h, s, p, side, v = 0.8, o = {}) {
-    const n = { id: nextNote++, h: h.id, s, p, side, v, r: o.r || 1, pr: o.pr == null ? 1 : o.pr, gl: !!o.gl, flash: 0, sup: null };
+    const n = { id: nextNote++, h: h.id, s, p, side, v, r: o.r || 1, pr: o.pr == null ? 1 : o.pr, gl: !!o.gl, w: o.w ? Math.sign(o.w) : 0, flash: 0, sup: null };
     notes.push(n); reindex(); return n;
   }
   function stampSymmetric(h, s, p, side, v) {
     const sym = h.sym || 1, P = slots(h), br = R.brush;
+    const brFor = (sd) => (br.w && sd !== side ? Object.assign({}, br, { w: -br.w }) : br);   // a mirrored copy walks the mirrored way
     const primary = noteAt(h, s, p, side) || addNote(h, s, p, side, v, br);
     if (sym === 2) {
-      if (!noteAt(h, s, p, -side)) addNote(h, s, p, -side, v * 0.9, br);
+      if (!noteAt(h, s, p, -side)) addNote(h, s, p, -side, v * 0.9, brFor(-side));
     } else if (sym >= 3) {
       for (let i = 1; i < sym; i++) {
         const s2 = U.mod(s + Math.round((i * h.N) / sym), h.N);
         const p2 = U.clamp(Math.round(p + (i % 2 ? 1 : -1) * Math.floor((i + 1) / 2)), 0, P - 1);
         const sd2 = i % 2 ? -side : side;
-        if (!noteAt(h, s2, p2, sd2)) addNote(h, s2, p2, sd2, v * 0.88, br);
+        if (!noteAt(h, s2, p2, sd2)) addNote(h, s2, p2, sd2, v * 0.88, brFor(sd2));
       }
     }
     return primary;
@@ -4558,7 +4625,7 @@ CY.App = (() => {
     const hs = sg.hearts.find((x) => x.id === h.id);
     Demos.seedHeart(sg, hs, U.rng((Math.random() * 1e9) | 0));
     notes = notes.filter((n) => n.h !== h.id);
-    for (const a of sg.notes) if (a[0] === h.id) notes.push({ id: nextNote++, h: h.id, s: a[1], p: a[2], side: a[3], v: a[4], r: a[5] || 1, pr: a[6] == null ? 1 : a[6], gl: !!a[7], flash: 0.6, sup: null });
+    for (const a of sg.notes) if (a[0] === h.id) notes.push({ id: nextNote++, h: h.id, s: a[1], p: a[2], side: a[3], v: a[4], r: a[5] || 1, pr: a[6] == null ? 1 : a[6], gl: !!a[7], w: a[8] === 1 || a[8] === -1 ? a[8] : 0, flash: 0.6, sup: null });
     reindex(); commit();
   }
   // Bjorklund Euclidean rhythm sculptor
@@ -4605,8 +4672,8 @@ CY.App = (() => {
     }
     reindex(); commit();
   }
-  function mirrorHeart(h) { for (const n of notes) if (n.h === h.id) n.side = -n.side; dedupe(h); reindex(); commit(); }
-  function invertHeart(h) { const P = slots(h); for (const n of notes) if (n.h === h.id) n.p = P - 1 - n.p; dedupe(h); reindex(); commit(); }
+  function mirrorHeart(h) { for (const n of notes) if (n.h === h.id) { n.side = -n.side; if (n.w) n.w = -n.w; } dedupe(h); reindex(); commit(); }
+  function invertHeart(h) { const P = slots(h); for (const n of notes) if (n.h === h.id) { n.p = P - 1 - n.p; if (n.w) n.w = -n.w; } dedupe(h); reindex(); commit(); }
   function mutateHeart(h, silent = false) {
     const V = view();
     Seq.mutate(V, (Math.random() * 2 ** 31) | 0, h.id);
@@ -4815,6 +4882,16 @@ CY.App = (() => {
   R.drags = new Map();
   let lastTap = { id: null, t: 0 };
   function setDrag(id, d) { if (d) R.drags.set(id, d); else R.drags.delete(id); R.drag = R.drags.size ? [...R.drags.values()].pop() : null; }
+  /** Walk brush on: a click on a crystal makes it walk counter-clockwise, then clockwise, then stay */
+  function cycleWalk(n) {
+    const h = heartById(n.h);
+    if (!h) return;
+    n.w = n.w === 1 ? -1 : n.w === -1 ? 0 : 1;
+    n.wf = 0;
+    const what = h.follow && !D.isDrum(h.inst) ? 'chord tone' : D.isDrum(h.inst) ? 'drum' : 'note';
+    UI().toast(n.w ? `Crystal walks ${n.w > 0 ? '↺' : '↻'}: one ${what} every ${(h.we || 1) > 1 ? h.we + ' loops' : 'loop'}` : 'Crystal stays in place', { ms: 1800 });
+    commit();
+  }
   function toggleCrystal(h, n) {
     if (D.GLIDABLE.has(h.inst)) { n.gl = !n.gl; UI().toast(n.gl ? 'Crystal glide ON (microtonal slide)' : 'Crystal glide OFF', { ms: 1600 }); }
     else { n.r = (n.r || 1) >= 4 ? 1 : (n.r || 1) + 1; UI().toast(`Ratchet ${n.r}×`, { ms: 1400 }); }
@@ -4849,10 +4926,10 @@ CY.App = (() => {
       select(n.h);
       if (touch) {
         const now = performance.now();
-        if (lastTap.id === n.id && now - lastTap.t < 330) { lastTap = { id: null, t: 0 }; toggleCrystal(heartById(n.h), n); return; }
+        if (lastTap.id === n.id && now - lastTap.t < 330 && !R.brush.w) { lastTap = { id: null, t: 0 }; toggleCrystal(heartById(n.h), n); return; }
         lastTap = { id: n.id, t: now };
       }
-      if (e.altKey) n = addNote(heartById(n.h), n.s, n.p, n.side, n.v);
+      if (e.altKey) n = addNote(heartById(n.h), n.s, n.p, n.side, n.v, n);   // the copy keeps ratchet, chance, glide and walk
       const d = { type: 'note', n, x0: x, y0: y, moved: !!e.altKey, created: !!e.altKey, del: false };
       if (touch) d.hold = setTimeout(() => { if (!d.moved && R.drags.get(e.pointerId) === d) { d.del = true; d.held = true; onUp({ pointerId: e.pointerId }); } }, 560);
       setDrag(e.pointerId, d);
@@ -4916,6 +4993,7 @@ CY.App = (() => {
     if (d.type === 'note') {
       if (d.del) { const h = heartById(d.n.h); if (h) excite(h, d.n._x != null ? d.n._x : R.mouse.x, d.n._y != null ? d.n._y : R.mouse.y, d.n.p, 0.3); removeNote(d.n); commit(); if (d.held) UI().toast('Crystal removed', { ms: 1200, label: 'Undo', fn: undo }); }
       else if (d.moved) { const h = heartById(d.n.h); if (h) dedupe(h); reindex(); commit(); }
+      else if (!d.created && R.brush.w) cycleWalk(d.n);
     } else if (d.type === 'heart' && d.moved) commit();
     updateHover();
   }
@@ -4923,7 +5001,7 @@ CY.App = (() => {
     if (!R.started || R.cine) return;
     const ht = hitTest(e.clientX, e.clientY);
     if (ht.type === 'empty') UI().picker(e.clientX, e.clientY);
-    else if (ht.type === 'note') toggleCrystal(ht.h, ht.n);
+    else if (ht.type === 'note' && !R.brush.w) toggleCrystal(ht.h, ht.n);
   }
   function onWheel(e) {
     if (!R.started) return;
@@ -5345,15 +5423,34 @@ CY.App = (() => {
     }
     // crystals + glide plasma filaments
     const gemR = SMIN * 0.0078;
-    const byHeart = new Map();
+    const byHeart = new Map(), stopsOf = new Map();
     for (const n of notes) {
       const h = heartById(n.h);
       if (!h) continue;
-      const g = h._g, [x, y] = npos(g, n);
+      const g = h._g, dim = h.mute || (anySolo && !h.solo) ? 0.35 : 1;
+      let [x, y] = npos(g, n);
+      if (n.w || n.wf) {
+        // walking crystal: glide along its orbit to the new place, and trace the way to the next one
+        const d = dist(g, n.s), tgt = Seq.angOf(g.P, n.p, n.side), dragged = drag && drag.type === 'note' && drag.n === n;
+        if (n.wf && n._wa != null && !dragged) {
+          const delta = (n.w || 1) > 0 ? U.mod(tgt - n._wa, U.TAU) : -U.mod(n._wa - tgt, U.TAU);
+          if (Math.abs(delta) < 0.003) { n._wa = tgt; n.wf = 0; } else n._wa += delta * (1 - Math.exp(-dt * 9));
+        } else { n._wa = tgt; n.wf = 0; }
+        x = g.cx + d * Math.cos(n._wa); y = g.cy - d * Math.sin(n._wa);
+        if (n.w) {
+          let st = stopsOf.get(h.id);
+          if (!st) stopsOf.set(h.id, (st = Seq.walkStops(S, h)));
+          const nx = Seq.nextStop(st, g.P, n.p, n.side, n.w, null);
+          if (nx) {
+            const a1 = Seq.angOf(g.P, nx.p, nx.side), sweep = n.w > 0 ? U.mod(a1 - n._wa, U.TAU) : U.mod(n._wa - a1, U.TAU);
+            G.S.arc(g.cx, g.cy, d, 1.15, n.w > 0 ? -a1 : -n._wa, sweep, mul(h.col, 1.7), 0.62 * dim);
+            G.S.ring(g.cx + d * Math.cos(a1), g.cy - d * Math.sin(a1), gemR * 0.95, 0.8, 3, 0.25, mul(h.col, 1.6), 0.55 * dim);   // where it goes next
+          }
+        }
+      } else n._wa = null;
       n._x = x; n._y = y;
       const r = gemR * (0.72 + 0.5 * n.v);
       n._r = r;
-      const dim = h.mute || (anySolo && !h.solo) ? 0.35 : 1;
       const deleting = drag && drag.type === 'note' && drag.n === n && drag.del;
       const hl = hov && hov.type === 'note' && hov.n === n ? 0.35 : 0;
       G.S.gem(deleting ? R.mouse.x : x, deleting ? R.mouse.y : y, r * (1 + n.flash * 0.35 + hl * 0.3), Math.min(1, n.flash + hl),
@@ -6488,6 +6585,13 @@ CY.UI = (() => {
     }
     mot.append(h('div', { class: 'row' }, h('label', null, 'Paint'), symP));
     mot.append(sliderRow('Orbit', 0, 1, 0.05, hh.orbit || 0, (v) => A.setHeartParam(hh, 'orbit', v), pct));
+    const weP = h('div', { class: 'pills' });
+    for (const [wv, wl] of [[1, '1 loop'], [2, '2 loops'], [4, '4 loops']]) {
+      weP.append(h('button', { class: 'pill' + ((hh.we || 1) === wv ? ' on' : ''), onclick: () => { A.setHeartParam(hh, 'we', wv); inspector(); } }, wl));
+    }
+    const nWalk = A.notes.filter((n) => n.h === hh.id && n.w).length;
+    mot.append(h('div', { class: 'row', title: 'How often this instrument\'s walking crystals move one place along their orbit (Walk brush in Crystal Brush below)' },
+      h('label', null, 'Walk', nWalk ? h('small', null, ` · ${nWalk}`) : null), weP));
     box.append(mot);
 
     // sacred geometry sculptor & crystal brush
@@ -6503,7 +6607,9 @@ CY.UI = (() => {
     const brP = h('div', { class: 'pills', style: { marginTop: '7px' } },
       ...[1, 2, 3, 4].map((rv) => h('button', { class: 'pill' + (br.r === rv ? ' on' : ''), title: 'Ratchet brush for new crystals', onclick: () => { br.r = rv; inspector(); } }, rv + '×')),
       h('button', { class: 'pill' + (br.gl ? ' on' : ''), title: 'Glide brush for new crystals', onclick: () => { br.gl = !br.gl; inspector(); } }, 'Glide'),
-      h('button', { class: 'pill' + (br.pr < 0.99 ? ' on' : ''), title: 'Toggle 65% generative probability brush', onclick: () => { br.pr = br.pr < 0.99 ? 1 : 0.65; inspector(); } }, br.pr < 0.99 ? '65%P' : '100%P'));
+      h('button', { class: 'pill' + (br.pr < 0.99 ? ' on' : ''), title: 'Toggle 65% generative probability brush', onclick: () => { br.pr = br.pr < 0.99 ? 1 : 0.65; inspector(); } }, br.pr < 0.99 ? '65%P' : '100%P'),
+      h('button', { class: 'pill' + (br.w ? ' on' : ''), title: 'Walk brush: new crystals walk along their orbit, and a click on a crystal makes it walk ↺, then ↻, then stay',
+        onclick: () => { br.w = br.w ? 0 : 1; inspector(); if (br.w) toast(drum ? 'Walk brush on: click a crystal and it steps to the next drum every loop (click again: other way, again: stays). New crystals walk too.' : hh.follow ? 'Walk brush on: click a crystal and it walks its orbit chord tone by chord tone, one step every loop (click again: other way, again: stays). New crystals walk too.' : 'Walk brush on: click a crystal and it walks its orbit one note every loop (click again: other way, again: stays). New crystals walk too.', { ms: 6500 }); } }, 'Walk'));
     scBox.append(brP);
     box.append(scBox);
 
